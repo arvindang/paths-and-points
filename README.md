@@ -69,7 +69,7 @@ SVG and PNG are exact (images are embedded as data URIs). PDF is vector: paths a
 
 ## Deploy
 
-Not deployed yet. Before `npm run deploy`, create the R2 bucket: `npx wrangler r2 bucket create paths-and-points-media`.
+Live at [pathsandpoints.com](https://pathsandpoints.com) (`www` redirects there). `npm run deploy` ships it; a fresh account first needs the R2 bucket: `npx wrangler r2 bucket create paths-and-points-media`.
 
 ## License
 

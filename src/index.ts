@@ -48,6 +48,12 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   const url = new URL(request.url);
   const path = url.pathname;
 
+  // 308 keeps the method and body, so MCP POSTs to www survive the redirect
+  if (url.hostname === "www.pathsandpoints.com") {
+    url.hostname = "pathsandpoints.com";
+    return Response.redirect(url.toString(), 308);
+  }
+
   if (path === "/mcp" || path.startsWith("/mcp/")) return handleMcp(request, env, ctx);
 
   // Viewer page for /d/<doc>; the #refs are read client-side
