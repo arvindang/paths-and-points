@@ -2,17 +2,16 @@
 // Runs in the Durable Object and the Worker: no DOM, no node, no WASM.
 
 import { type Artboard, type Issue, type Layer, type VectorDoc, ID_RE, childrenOf, instanceCount, parseRef, validate } from "./schema.ts";
+import { LAYER_TYPES, KINDS, kindOf } from "./layers/index.ts";
 
 // ---------- canonical JSON ----------
 
-const KEY_ORDER = [
-  "units", "swatches", "fonts", "artboards", "id", "name", "type", "of", "clip", "hidden",
-  "at", "center", "from", "to", "size", "radius", "inner", "sides", "points", "d", "fillRule",
-  "text", "font", "family", "weight", "style", "tracking", "leading", "align", "kerning", "glyphs",
-  "linear", "grid", "radial", "count", "step", "angle",
+const KEY_ORDER = [...new Set([
+  "units", "swatches", "fonts", "artboards", "id", "name", "type", "hidden",
+  ...LAYER_TYPES.flatMap((t) => KINDS[t].keys),
   "fill", "stroke", "color", "width", "cap", "join", "dash", "opacity", "blend", "shadow", "blur",
   "scale", "rotate", "move", "note", "background", "layers",
-];
+])];
 const rank = (k: string) => { const i = KEY_ORDER.indexOf(k); return i < 0 ? KEY_ORDER.length : i; };
 
 function sortKeys(v: unknown): unknown {
@@ -98,14 +97,17 @@ export function refProblem(doc: VectorDoc, ref: string): string | null {
   const loc = findLayer(doc, r.id);
   if (!loc) return `no artboard or layer "${r.id}"`;
   const l = loc.layer;
+  const kind = kindOf(l);
   if (r.instance) {
-    if (l.type !== "repeat") return `"${r.id}" is a ${l.type}, not a repeat; only repeats have instances`;
+    if (!kind.instances) return `"${r.id}" is a ${l.type}, not a repeat; only repeats have instances`;
     const n = instanceCount(l);
     if (r.instance > n) return `"${r.id}" has ${n} instance${n === 1 ? "" : "s"}`;
-    if (r.part) return `instances have no anchors or glyphs of their own; point at "${l.of}" instead`;
+    if (r.part) return `instances have no anchors or glyphs of their own; point at "${childrenOf(l)[0]}" instead`;
   }
-  if (r.part === "glyph" && l.type !== "text") return `"${r.id}" is a ${l.type}; only text has glyphs`;
-  if (r.part === "anchor" && ["text", "group", "repeat"].includes(l.type)) return `"${r.id}" is a ${l.type}; anchors belong to shapes and paths`;
+  if (r.part && !kind.parts.includes(r.part)) {
+    const has = LAYER_TYPES.filter((t) => KINDS[t].parts.includes(r.part!));
+    return `"${r.id}" is a ${l.type}; ${r.part}s belong to ${has.join(", ")}`;
+  }
   return null;
 }
 
@@ -258,17 +260,8 @@ export function applyOps(doc: VectorDoc, ops: EditOp[]): ApplyResult {
         if (ab) ab.id = op.to;
         else {
           loc!.layer.id = op.to;
-          // rewrite every group and repeat that draws it
-          for (const l of loc!.artboard.layers) {
-            if (l.type === "group" && Array.isArray(l.of) && l.of.includes(op.id)) {
-              l.of = l.of.map((x) => (x === op.id ? op.to : x));
-              if (l.clip === op.id) l.clip = op.to;
-              touched.set(l.id, i);
-            } else if (l.type === "repeat" && l.of === op.id) {
-              l.of = op.to;
-              touched.set(l.id, i);
-            }
-          }
+          // rewrite every compound layer that draws it
+          for (const l of loc!.artboard.layers) if (kindOf(l)?.rename?.(l, op.id, op.to)) touched.set(l.id, i);
         }
         let origin = op.id;
         for (const [from, to] of Object.entries(renames)) if (to === op.id) origin = from;

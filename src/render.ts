@@ -2,43 +2,13 @@
 // so the Worker (MCP, the viewer's API) and any future client build the same thing.
 
 import type { Artboard, Gradient, Layer, Paint, Stroke, Vec2, VectorDoc } from "./schema.ts";
-import { childrenOf, instanceCount } from "./schema.ts";
-import {
-  type Anchor, type Box, type Geometry, type Matrix, IDENTITY, about, anchors, area, bounds, center, ellipse, isIdentity, line, mul,
-  parsePath, polygon, radialPoints, rect, rotateM, scaleM, toD, transform, translate, unionBox,
-} from "./geometry.ts";
-import { type FontSet, type SetText, moveGlyphs, setText } from "./text.ts";
+import { childrenOf } from "./schema.ts";
+import { type Anchor, type Box, type Matrix, IDENTITY, about, anchors, area, bounds, center, mul, rotateM, scaleM, toD, translate } from "./geometry.ts";
+import type { FontSet } from "./text.ts";
+import { kindOf } from "./layers/index.ts";
+import { type Node, mapNode, nodeBox } from "./layers/kind.ts";
 
 // ---------- the built tree ----------
-
-interface Node {
-  layer: Layer;
-  /** data-ref: the layer id, or <repeat>:<n> for an instance wrapper. */
-  ref: string;
-  geometry?: Geometry;
-  text?: SetText;
-  children?: Node[];
-  clip?: Node;
-}
-
-function nodeBox(n: Node): Box | null {
-  if (n.layer.hidden && n.ref === n.layer.id) return null;
-  if (n.geometry) return bounds(n.geometry);
-  if (n.text) return n.text.box;
-  if (n.clip) return n.clip.geometry ? bounds(n.clip.geometry) : null;
-  return unionBox((n.children ?? []).map(nodeBox));
-}
-
-function mapNode(n: Node, m: Matrix): Node {
-  if (isIdentity(m)) return n;
-  return {
-    ...n,
-    ...(n.geometry ? { geometry: transform(n.geometry, m) } : {}),
-    ...(n.text ? { text: moveGlyphs(n.text, (g) => transform(g, m)) } : {}),
-    ...(n.children ? { children: n.children.map((c) => mapNode(c, m)) } : {}),
-    ...(n.clip ? { clip: mapNode(n.clip, m) } : {}),
-  };
-}
 
 /** The layer's own scale → rotate → move, about the center of what it draws. */
 function ownMatrix(l: Layer, box: Box | null): Matrix {
@@ -48,34 +18,6 @@ function ownMatrix(l: Layer, box: Box | null): Matrix {
   let m = about(mul(rotateM(l.rotate ?? 0), scaleM(sx, sy)), c);
   if (l.move) m = mul(translate(l.move[0], l.move[1]), m);
   return m;
-}
-
-function shapeGeometry(l: Layer): Geometry {
-  switch (l.type) {
-    case "rect": return rect(l.at, l.size, l.radius ?? 0);
-    case "ellipse": return Array.isArray(l.radius) ? ellipse(l.center, l.radius[0], l.radius[1]) : ellipse(l.center, l.radius, l.radius);
-    case "polygon": return polygon(radialPoints(l.center, [l.radius], l.sides));
-    case "star": return polygon(radialPoints(l.center, [l.radius, l.inner], l.points));
-    case "line": return line(l.from, l.to);
-    case "path": return parsePath(l.d);
-    default: return [];
-  }
-}
-
-function instanceMatrix(l: Layer, i: number): Matrix {
-  if (l.type !== "repeat") return IDENTITY;
-  if (l.linear) return translate(l.linear.step[0] * i, l.linear.step[1] * i);
-  if (l.grid) {
-    const nx = l.grid.count[0];
-    return translate(l.grid.step[0] * (i % nx), l.grid.step[1] * Math.floor(i / nx));
-  }
-  if (l.radial) {
-    const sweep = l.radial.angle ?? 360;
-    const n = l.radial.count;
-    const step = Math.abs(sweep) >= 360 ? sweep / n : n > 1 ? sweep / (n - 1) : 0;
-    return about(rotateM(step * i), l.radial.center);
-  }
-  return IDENTITY;
 }
 
 // ---------- facts ----------
@@ -151,12 +93,14 @@ class Svg {
   }
 }
 
-function paintAttrs(svg: Svg, l: Layer, box: Box | null, fillOverride?: Paint): string {
+function paintAttrs(svg: Svg, n: Node, box: Box | null): string {
+  const l = n.layer;
   const a: string[] = [];
-  const defaultFill = l.type === "line" || (l.type === "path" && l.stroke) ? null : "#000";
-  const fill = fillOverride ?? (l.fill === undefined ? defaultFill : l.fill);
+  const kind = kindOf(l);
+  const defaultFill = kind.defaultFill ? kind.defaultFill(l) : "#000";
+  const fill = l.fill === undefined ? defaultFill : l.fill;
   a.push(`fill="${fill == null ? "none" : svg.paint(fill, box)}"`);
-  if (l.type === "path" && l.fillRule === "evenodd") a.push(`fill-rule="evenodd"`);
+  if (n.fillRule === "evenodd") a.push(`fill-rule="evenodd"`);
   const s = l.stroke as Stroke | null | undefined;
   if (s) {
     a.push(`stroke="${svg.paint(s.color, box)}"`, `stroke-width="${num(s.width ?? 1)}"`);
@@ -190,19 +134,19 @@ function emit(svg: Svg, n: Node): string {
   if (l.hidden && n.ref === l.id) return "";
   const fx = effectAttrs(svg, l);
   const ref = `data-ref="${esc(n.ref)}"`;
-  if (n.geometry) return `<path ${ref} d="${toD(n.geometry)}" ${paintAttrs(svg, l, bounds(n.geometry))}${fx ? " " + fx : ""}/>`;
+  if (n.geometry) return `<path ${ref} d="${toD(n.geometry)}" ${paintAttrs(svg, n, bounds(n.geometry))}${fx ? " " + fx : ""}/>`;
   if (n.text) {
     const box = n.text.box;
     const glyphs = n.text.glyphs
       .filter((g) => !g.override?.hidden)
       .map((g) => `<path data-ref="${esc(`${n.ref}.glyph:${g.n}`)}" d="${toD(g.geometry)}"${g.override?.fill ? ` fill="${svg.paint(g.override.fill, g.box)}"` : ""}/>`)
       .join("");
-    return `<g ${ref} ${paintAttrs(svg, l, box)}${fx ? " " + fx : ""}>${glyphs}</g>`;
+    return `<g ${ref} ${paintAttrs(svg, n, box)}${fx ? " " + fx : ""}>${glyphs}</g>`;
   }
   let clip = "";
   if (n.clip?.geometry) {
     const id = svg.id("c");
-    svg.defs.push(`<clipPath id="${id}"><path d="${toD(n.clip.geometry)}"${n.clip.layer.type === "path" && n.clip.layer.fillRule === "evenodd" ? ' clip-rule="evenodd"' : ""}/></clipPath>`);
+    svg.defs.push(`<clipPath id="${id}"><path d="${toD(n.clip.geometry)}"${n.clip.fillRule === "evenodd" ? ' clip-rule="evenodd"' : ""}/></clipPath>`);
     clip = ` clip-path="url(#${id})"`;
   }
   const inner = (n.children ?? []).map((c) => emit(svg, c)).join("");
@@ -219,32 +163,9 @@ export function render(doc: VectorDoc, fonts: FontSet): Rendered {
   doc.artboards.forEach((ab: Artboard, ai) => {
     const built = new Map<string, Node>();
     const consumed = new Map<string, string>();
+    const ctx = { doc, fonts, artboard: ab, built, warn: (m: string) => warnings.push(m) };
     for (const l of ab.layers) {
-      let node: Node;
-      if (l.type === "text") {
-        const t = setText(doc, l, fonts);
-        if (t.error) warnings.push(`${l.id}: ${t.error}`);
-        if (t.missing.length) warnings.push(`${l.id}: ${t.font.family} has no glyph for ${t.missing.map((c) => JSON.stringify(c)).join(", ")}`);
-        node = { layer: l, ref: l.id, text: t };
-      } else if (l.type === "group") {
-        const kids = l.of.map((id) => built.get(id)!).filter(Boolean);
-        const clip = l.clip ? kids.find((k) => k.layer.id === l.clip) : undefined;
-        if (clip && !clip.geometry) warnings.push(`${l.id}: clip "${l.clip}" must be a shape or path; it was ignored`);
-        node = { layer: l, ref: l.id, children: kids.filter((k) => k !== clip), ...(clip?.geometry ? { clip } : {}) };
-      } else if (l.type === "repeat") {
-        const src = built.get(l.of)!;
-        node = {
-          layer: l,
-          ref: l.id,
-          children: Array.from({ length: instanceCount(l) }, (_, i) => ({
-            layer: { ...l, id: l.id, hidden: false, opacity: undefined, blend: undefined, shadow: undefined, blur: undefined, scale: undefined, rotate: undefined, move: undefined } as Layer,
-            ref: `${l.id}:${i + 1}`,
-            children: [mapNode(src, instanceMatrix(l, i))],
-          })),
-        };
-      } else {
-        node = { layer: l, ref: l.id, geometry: shapeGeometry(l) };
-      }
+      let node = kindOf(l).build(l, ctx);
       node = mapNode(node, ownMatrix(l, nodeBox({ ...node, layer: { ...l, hidden: false } as Layer })));
       for (const k of childrenOf(l)) consumed.set(k, l.id);
       built.set(l.id, node);
@@ -273,10 +194,12 @@ export function render(doc: VectorDoc, fonts: FontSet): Rendered {
         };
         f.glyphs = t.glyphs.map((g) => ({ n: g.n, chars: g.chars, line: g.line, bounds: roundBox(g.box) }));
       }
-      if (l.type === "group" || l.type === "repeat") f.contains = childrenOf(l);
-      if (l.type === "repeat") f.instances = (n.children ?? []).map((c, i) => ({ n: i + 1, bounds: roundBox(nodeBox(c)) }));
+      const kind = kindOf(l);
+      if (kind.children) f.contains = childrenOf(l);
+      if (kind.instances) f.instances = (n.children ?? []).map((c, i) => ({ n: i + 1, bounds: roundBox(nodeBox(c)) }));
       facts[l.id] = f;
-      if (l.type === "repeat") {
+      if (kind.instances) {
+        // instances share one source layer: report it once, where instance 1 draws it
         const first = n.children?.[0]?.children?.[0];
         if (first) record(first, l.id);
       } else {

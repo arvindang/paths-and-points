@@ -1,7 +1,7 @@
 // Path geometry: every shape becomes subpaths of absolute lines and cubics, so transforms are
 // exact, bounds are tight and anchors are countable. Environment-neutral.
 
-import { type Vec2, tokenizePath } from "./schema.ts";
+import type { Vec2 } from "./base.ts";
 
 export type Seg = { t: "L"; p: Vec2 } | { t: "C"; c1: Vec2; c2: Vec2; p: Vec2 };
 export interface Subpath { start: Vec2; segs: Seg[]; closed: boolean }
@@ -356,4 +356,64 @@ export function fromCommands(cmds: { type: string; x?: number; y?: number; x1?: 
     }
   }
   return out.filter((s) => s.segs.length > 0);
+}
+
+// ---------- path data ----------
+
+const ARGS: Record<string, number> = { m: 2, l: 2, h: 1, v: 1, c: 6, s: 4, q: 4, t: 2, a: 7, z: 0 };
+
+export interface RawCommand { cmd: string; args: number[] }
+
+/** Tokenize SVG path data into commands with their argument groups (implicit repeats expanded). Throws on bad data. */
+export function tokenizePath(d: string): RawCommand[] {
+  const re = /([MmLlHhVvCcSsQqTtAaZz])|([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)|([\s,]+)|(.)/g;
+  const out: RawCommand[] = [];
+  let cur: RawCommand | null = null;
+  let m: RegExpExecArray | null;
+  const tokens: (string | number)[] = [];
+  while ((m = re.exec(d))) {
+    if (m[1]) tokens.push(m[1]);
+    else if (m[2]) tokens.push(Number(m[2]));
+    else if (m[4]) throw new Error(`unexpected "${m[4]}" in path data`);
+  }
+  let i = 0;
+  while (i < tokens.length) {
+    const t = tokens[i];
+    if (typeof t === "string") {
+      cur = { cmd: t, args: [] };
+      i++;
+      const n = ARGS[t.toLowerCase()];
+      if (n === 0) {
+        out.push(cur);
+        cur = null;
+        continue;
+      }
+      let first = true;
+      while (i < tokens.length && typeof tokens[i] === "number") {
+        const args: number[] = [];
+        while (args.length < n && i < tokens.length && typeof tokens[i] === "number") args.push(tokens[i++] as number);
+        if (args.length < n) throw new Error(`"${t}" needs ${n} numbers per segment`);
+        // after the first pair, M/m continue as L/l
+        const cmd = !first && (t === "M" || t === "m") ? (t === "M" ? "L" : "l") : t;
+        out.push({ cmd, args });
+        first = false;
+      }
+      if (first) throw new Error(`"${t}" has no numbers`);
+      cur = null;
+    } else {
+      if (!out.length) throw new Error("path data must start with M");
+      throw new Error(`number ${t} without a command`);
+    }
+  }
+  if (!out.length || out[0].cmd.toLowerCase() !== "m") throw new Error("path data must start with M or m");
+  return out;
+}
+
+export function pathDataError(d: string): string | null {
+  try {
+    tokenizePath(d);
+    return null;
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
 }

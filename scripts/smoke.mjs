@@ -1,6 +1,10 @@
 // End-to-end check through a real MCP client: node scripts/smoke.mjs [baseUrl]
 // Plays the agent: creates a doc, renders it, follows links to layers, glyphs, anchors and repeat
 // instances, makes scoped edits, renames, and checks locks, version conflicts, the REST API and the WebSocket.
+// Then runs every scripts/smoke.d/*.mjs in name order. Each feature adds its own file there:
+//   export const tools = ["new_tool"];            // MCP tools it adds (the tool count check expects them)
+//   export async function run({ call, raw, ok, base, UA, client, link }) { … }   // link: the core poster doc
+import { readdirSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
@@ -27,11 +31,21 @@ const call = async (name, args, expectError = false) => {
   }
 };
 
+const extDir = new URL("./smoke.d/", import.meta.url);
+const extensions = [];
+let files = [];
+try {
+  files = readdirSync(extDir).filter((f) => f.endsWith(".mjs")).sort();
+} catch {}
+for (const f of files) extensions.push({ name: f, ...(await import(new URL(f, extDir).href)) });
+
 // ---------- the contract ----------
 
+const CORE_TOOLS = ["create_doc", "edit_layers", "find_fonts", "get_doc", "release_edit", "render", "resolve", "start_edit", "write_doc"];
+const expected = [...CORE_TOOLS, ...extensions.flatMap((e) => e.tools ?? [])].sort().join(",");
 const { tools } = await client.listTools();
 const names = tools.map((t) => t.name).sort().join(",");
-ok(tools.length === 9 && names === "create_doc,edit_layers,find_fonts,get_doc,release_edit,render,resolve,start_edit,write_doc", `lists ${tools.length} tools: ${names}`);
+ok(names === expected, `lists ${tools.length} tools: ${names}`);
 const instructions = client.getInstructions() || "";
 ok(instructions.includes("Edit only what's linked") && instructions.includes("call resolve") && instructions.includes("Refs:"), "server instructions carry the contract and the format");
 
@@ -135,6 +149,11 @@ await call("edit_layers", { link, ops: [{ op: "update", id: "sun", set: { radius
 for (let i = 0; i < 40 && !messages.some((m) => m.type === "doc"); i++) await new Promise((r) => setTimeout(r, 50));
 ok(messages.some((m) => m.type === "doc" && m.version === 4), "open viewers hear about every save");
 ws.close();
+
+for (const e of extensions) {
+  console.log(`\n— ${e.name}`);
+  await e.run({ call, raw, ok, base, UA, client, link });
+}
 
 console.log(`\n${passed} checks passed. Doc: ${link}`);
 process.exit(0);
