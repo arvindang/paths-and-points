@@ -19,10 +19,18 @@
   <button class="btn" id="layersBtn" aria-pressed="true" title="Show or hide the layers panel">Layers <kbd>L</kbd></button>
   <button class="btn" id="fitBtn" title="Fit everything in view">Fit <kbd>F</kbd></button>
   <button class="btn" id="exportBtn" title="Download the current artboard as SVG or PNG">Export <kbd>E</kbd></button>
+  <button class="btn" id="commentBtn" aria-pressed="false" title="Comment mode: click anything to comment on it (Shift+M shows resolved)">Comment<span class="count" id="commentCount"></span> <kbd>M</kbd></button>
+  <button class="btn" id="notesBtn" aria-pressed="false" title="The artboard's notes: brief, decisions, open questions">Notes <kbd>N</kbd></button>
+  <button class="btn" id="historyBtn" aria-pressed="false" title="Every version: view one, or compare it with the latest">History <kbd>V</kbd></button>
   <button class="btn primary" id="copyBtn" title="Copy a link to the selection (or the doc)">Copy link <kbd>C</kbd></button>
 </header>
 
 <div class="working" id="working" hidden><span class="pulse"></span><span id="workingText"></span></div>
+<div class="pinned-bar" id="pinnedBar" hidden>
+  <span class="what"></span>
+  <button class="btn sm" data-act="compare">Compare with latest <kbd>D</kbd></button>
+  <button class="btn sm primary" data-act="latest">Back to latest <kbd>Esc</kbd></button>
+</div>
 
 <aside class="layers" id="layers" aria-label="Layers">
   <div class="layers-head">Layers</div>
@@ -32,6 +40,7 @@
 <main class="stage" id="stage" tabindex="-1" aria-label="Canvas. Click a layer to select it; double-click for a glyph or a layer inside a group.">
   <div class="world" id="world"></div>
   <svg class="overlay" id="overlay" aria-hidden="true"></svg>
+  <div class="pins" id="pins"></div>
   <div class="empty" id="empty" hidden>
     <p><strong>Nothing drawn yet.</strong></p>
     <p>Ask your agent to draw here. It connects to <code id="mcpUrl"></code> and writes to this link.</p>
@@ -39,6 +48,48 @@
 </main>
 
 <div class="inspector" id="inspector" hidden></div>
+
+<aside class="side" id="commentsPanel" aria-label="Comments" hidden>
+  <div class="side-head"><span>Comments</span><span class="grow"></span><label class="check"><input type="checkbox" name="resolved"> Resolved <kbd>⇧M</kbd></label></div>
+  <div class="side-sub">
+    <label class="me">You <input name="me" maxlength="40" spellcheck="false" aria-label="Your name on comments"></label>
+    <button class="btn sm" data-act="on-selection" title="Comment on the selected layer, glyph or anchor">On selection</button>
+  </div>
+  <div class="list"></div>
+</aside>
+
+<aside class="side" id="notesPanel" aria-label="Notes" hidden>
+  <div class="side-head"><span>Notes</span><select aria-label="Artboard"></select><span class="grow"></span><button class="btn sm" data-act="edit"><span class="label">Edit</span></button></div>
+  <div class="banner" hidden></div>
+  <div class="md"></div>
+  <form hidden>
+    <textarea spellcheck="true" placeholder="Markdown. Link to layers with [text](#title.glyph:3)."></textarea>
+    <div class="form-row"><button type="button" class="btn sm" data-act="cancel">Cancel <kbd>Esc</kbd></button><button type="submit" class="btn sm primary">Save <kbd></kbd></button></div>
+  </form>
+  <div class="by"></div>
+</aside>
+
+<aside class="side" id="historyPanel" aria-label="History" hidden>
+  <div class="side-head"><span>History</span><span class="grow"></span><span class="hint">Click to view · <kbd>D</kbd> compare</span></div>
+  <div class="list"></div>
+</aside>
+
+<div class="thread" id="thread" hidden>
+  <div class="head"></div>
+  <div class="items"></div>
+  <form><textarea rows="3"></textarea><div class="form-row"><span class="grow"></span><button type="submit" class="btn sm primary">Reply</button></div></form>
+</div>
+
+<div class="compare" id="compare" hidden>
+  <div class="cmp-bar">
+    <b>Compare</b><span class="cmp-title"></span><select aria-label="Artboard"></select>
+    <button class="btn sm" data-act="mode"></button>
+    <input type="range" min="0" max="100" value="50" aria-label="Newer version opacity" hidden>
+    <span class="cmp-summary"></span><span class="grow"></span>
+    <button class="btn sm" data-act="close">Close <kbd>Esc</kbd></button>
+  </div>
+  <div class="cmp-panes"></div>
+</div>
 
 <div class="menu" id="exportMenu" hidden>
   <a id="exportSvg" download>SVG</a>
@@ -53,6 +104,10 @@
   <span><kbd>Shift</kbd> add</span>
   <span><kbd>Esc</kbd> clear</span>
   <span><kbd>H</kbd> hide in view</span>
+  <span><kbd>M</kbd> comment</span>
+  <span><kbd>N</kbd> notes</span>
+  <span><kbd>V</kbd> history</span>
+  <span><kbd>D</kbd> compare</span>
   <span><kbd>Space</kbd>+drag pan</span>
   <span><kbd>⌘</kbd>+scroll zoom</span>
   <span><kbd>+</kbd><kbd>−</kbd> zoom</span>
