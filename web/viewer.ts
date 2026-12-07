@@ -240,7 +240,7 @@ function drawOverlay() {
 
 // ---------- layers panel ----------
 
-const ICON: Record<string, string> = { rect: "▭", ellipse: "◯", polygon: "⬡", star: "☆", line: "╱", path: "✎", text: "T", group: "▤", repeat: "⁂" };
+const ICON: Record<string, string> = { rect: "▭", ellipse: "◯", polygon: "⬡", star: "☆", line: "╱", path: "✎", text: "T", group: "▤", repeat: "⁂", boolean: "⊕", offset: "⧈", outline: "▢", simplify: "∿" };
 
 function drawLayers() {
   if (!state) return;
