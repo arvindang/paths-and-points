@@ -16,20 +16,22 @@
   <span class="version" id="version" title="Version">v–</span>
   <span class="dot" id="liveDot" title="Connecting…"></span>
   <span class="spacer"></span>
+  <nav class="tools" aria-label="Tools">
   <button class="btn" id="layersBtn" aria-pressed="true" title="Show or hide the layers panel">Layers <kbd>L</kbd></button>
   <button class="btn" id="fitBtn" title="Fit everything in view">Fit <kbd>F</kbd></button>
   <button class="btn" id="exportBtn" title="Download the current artboard as SVG or PNG">Export <kbd>E</kbd></button>
   <button class="btn" id="commentBtn" aria-pressed="false" title="Comment mode: click anything to comment on it, or press C with a layer selected (Shift+C shows resolved)">Comment<span class="count" id="commentCount"></span> <kbd>C</kbd></button>
   <button class="btn" id="notesBtn" aria-pressed="false" title="The artboard's notes: brief, decisions, open questions">Notes <kbd>N</kbd></button>
   <button class="btn" id="historyBtn" aria-pressed="false" title="Every version: view one (↑/↓ step through), or compare it with the latest">History <kbd>H</kbd></button>
+  </nav>
   <button class="btn primary" id="copyBtn" title="Copy a link to the selection (or the doc)">Copy link <kbd>⌘C</kbd></button>
 </header>
 
 <div class="working" id="working" hidden><span class="pulse"></span><span id="workingText"></span></div>
 <div class="pinned-bar" id="pinnedBar" hidden>
   <span class="what"></span>
-  <button class="btn sm" data-act="compare">Compare with latest <kbd>D</kbd></button>
-  <button class="btn sm primary" data-act="latest">Back to latest <kbd>Esc</kbd></button>
+  <button class="btn sm" data-act="compare">Compare<span class="hide-sm"> with latest</span> <kbd>D</kbd></button>
+  <button class="btn sm primary" data-act="latest"><span class="hide-sm">Back to latest</span><span class="show-sm">Latest</span> <kbd>Esc</kbd></button>
 </div>
 
 <aside class="layers" id="layers" aria-label="Layers">
@@ -50,7 +52,7 @@
 <div class="inspector" id="inspector" hidden></div>
 
 <aside class="side" id="commentsPanel" aria-label="Comments" hidden>
-  <div class="side-head"><span>Comments</span><span class="grow"></span><label class="check"><input type="checkbox" name="resolved"> Resolved <kbd>⇧C</kbd></label></div>
+  <div class="side-head"><span>Comments</span><span class="grow"></span><label class="check"><input type="checkbox" name="resolved"> Resolved <kbd>⇧C</kbd></label><button class="side-close" data-close aria-label="Close panel" title="Close">×</button></div>
   <div class="side-sub">
     <label class="me">You <input name="me" maxlength="40" spellcheck="false" aria-label="Your name on comments"></label>
     <button class="btn sm" data-act="on-selection" title="Comment on the selected layer, glyph or anchor">On selection</button>
@@ -59,7 +61,7 @@
 </aside>
 
 <aside class="side" id="notesPanel" aria-label="Notes" hidden>
-  <div class="side-head"><span>Notes</span><select aria-label="Artboard"></select><span class="grow"></span><button class="btn sm" data-act="edit"><span class="label">Edit</span></button></div>
+  <div class="side-head"><span>Notes</span><select aria-label="Artboard"></select><span class="grow"></span><button class="btn sm" data-act="edit"><span class="label">Edit</span></button><button class="side-close" data-close aria-label="Close panel" title="Close">×</button></div>
   <div class="banner" hidden></div>
   <div class="md"></div>
   <form hidden>
@@ -70,7 +72,7 @@
 </aside>
 
 <aside class="side" id="historyPanel" aria-label="History" hidden>
-  <div class="side-head"><span>History</span><span class="grow"></span><span class="hint">Click to view · <kbd>↑</kbd><kbd>↓</kbd> step · <kbd>D</kbd> compare</span></div>
+  <div class="side-head"><span>History</span><span class="grow"></span><span class="hint">Click to view · <kbd>↑</kbd><kbd>↓</kbd> step · <kbd>D</kbd> compare</span><button class="side-close" data-close aria-label="Close panel" title="Close">×</button></div>
   <div class="list"></div>
 </aside>
 
@@ -106,19 +108,19 @@
   <span><kbd>Click</kbd> select</span>
   <span><kbd>Dbl-click</kbd> go deeper</span>
   <span><kbd>Shift</kbd> add</span>
-  <span><kbd>Tab</kbd> next layer</span>
   <span><kbd>Esc</kbd> clear</span>
+  <span><kbd>Space</kbd>+drag pan</span>
+  <span><kbd>⌘</kbd>+scroll zoom</span>
+  <span><kbd>+</kbd><kbd>−</kbd> zoom</span>
+  <span><kbd>⇧1</kbd> fit all</span>
+  <span><kbd>⇧0</kbd> 100%</span>
+  <span><kbd>Tab</kbd> next layer</span>
   <span><kbd>⇧H</kbd> hide in view</span>
   <span><kbd>C</kbd> comment</span>
   <span><kbd>N</kbd> notes</span>
   <span><kbd>H</kbd> history</span>
   <span><kbd>D</kbd> compare</span>
   <span><kbd>I</kbd> or drop: add image</span>
-  <span><kbd>Space</kbd>+drag pan</span>
-  <span><kbd>⌘</kbd>+scroll zoom</span>
-  <span><kbd>+</kbd><kbd>−</kbd> zoom</span>
-  <span><kbd>⇧1</kbd> fit all</span>
-  <span><kbd>⇧0</kbd> 100%</span>
 </footer>
 <script type="module" src="/js/viewer.js"></script>
 </body>

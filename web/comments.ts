@@ -109,6 +109,10 @@ export function initComments(host: ViewerHost, panels: SidePanels) {
 
   function placePopover() {
     if (!active) return;
+    if (matchMedia("(max-width: 720px)").matches) {
+      pop.style.left = pop.style.top = "";
+      return;
+    }
     const ref = "draft" in active ? active.draft.ref : keyOf(threads.get(active.id)!) ?? null;
     const rel = "draft" in active ? active.draft.rel : threads.get(active.id)?.anchor.rel ?? null;
     const s = ref ? spot(ref, rel) : null;

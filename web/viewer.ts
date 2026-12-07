@@ -48,6 +48,8 @@ const docId = location.pathname.split("/")[2];
 
 const stage = $("stage"), world = $("world"), overlay = $("overlay") as unknown as SVGSVGElement;
 const layerList = $("layerList"), inspector = $("inspector"), toastEl = $("toast");
+const narrow = matchMedia("(max-width: 720px)");
+const coarse = matchMedia("(pointer: coarse)");
 
 let state: DocState | null = null;
 let selection: string[] = [];
@@ -249,6 +251,11 @@ function drawOverlay() {
       }
       const r = el("rect", { x: x - 4, y: y - 4, width: 8, height: 8, class: `anchor${on ? " on" : ""}` });
       r.dataset.ref = `${one!.id}.anchor:${i + 1}`;
+      if (coarse.matches) {
+        const hit = el("rect", { x: x - 14, y: y - 14, width: 28, height: 28, class: "anchor hit" });
+        hit.dataset.ref = r.dataset.ref;
+        overlay.append(hit);
+      }
       overlay.append(r);
     });
   }
@@ -312,7 +319,10 @@ function drawLayers() {
 
 layerList.addEventListener("click", (e) => {
   const r = (e.target as HTMLElement).closest<HTMLElement>("[data-ref]");
-  if (r) select(r.dataset.ref!, (e as MouseEvent).shiftKey);
+  if (!r) return;
+  select(r.dataset.ref!, (e as MouseEvent).shiftKey);
+  // on a phone the layers panel is a drawer over the canvas: picking a layer closes it
+  if (narrow.matches && !(e.target as HTMLElement).closest(".eye")) toggleLayers();
 });
 
 // ---------- selection ----------
@@ -406,8 +416,36 @@ function pick(target: Element, deeper: boolean): string | null {
 
 let drag: { x: number; y: number; vx: number; vy: number; moved: boolean } | null = null;
 let space = false;
+// touch: two pointers pinch-zoom and pan; a quick second tap goes one level deeper
+const touches = new Map<number, { x: number; y: number }>();
+let pinch: { d: number; mx: number; my: number } | null = null;
+let gesture = false;
+let lastTap = { t: 0, x: 0, y: 0 };
+let lastPointer = "mouse";
+const pinchState = () => {
+  const [a, b] = [...touches.values()];
+  return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+};
 
 stage.addEventListener("pointerdown", (e) => {
+  lastPointer = e.pointerType;
+  if (e.pointerType !== "mouse") {
+    if (e.isPrimary) {
+      // a new touch sequence: forget pointers whose up never arrived
+      touches.clear();
+      pinch = null;
+      gesture = false;
+    }
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (touches.size === 2) {
+      drag = null;
+      gesture = true;
+      pinch = pinchState();
+      stage.setPointerCapture(e.pointerId);
+      return;
+    }
+    if (touches.size > 2) return;
+  }
   const t = e.target as Element;
   if (t instanceof SVGElement && t.classList.contains("anchor")) {
     select(t.dataset.ref!, e.shiftKey);
@@ -420,6 +458,16 @@ stage.addEventListener("pointerdown", (e) => {
   }
 });
 stage.addEventListener("pointermove", (e) => {
+  if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch && touches.size === 2) {
+    const next = pinchState();
+    const rect = stage.getBoundingClientRect();
+    view.x += next.mx - pinch.mx;
+    view.y += next.my - pinch.my;
+    zoomAt(next.d / pinch.d, next.mx - rect.left, next.my - rect.top);
+    pinch = next;
+    return;
+  }
   if (drag) {
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (!drag.moved && Math.hypot(dx, dy) < 4 && !space) return;
@@ -437,7 +485,22 @@ stage.addEventListener("pointermove", (e) => {
     drawOverlay();
   }
 });
+function endTouch(e: PointerEvent) {
+  touches.delete(e.pointerId);
+  if (touches.size < 2) pinch = null;
+  if (!gesture) return false;
+  if (!touches.size) gesture = false;
+  drag = null;
+  stage.classList.remove("panning");
+  return true;
+}
+stage.addEventListener("pointercancel", (e) => {
+  endTouch(e);
+  drag = null;
+  stage.classList.remove("panning");
+});
 stage.addEventListener("pointerup", (e) => {
+  if (endTouch(e)) return;
   const d = drag;
   drag = null;
   stage.classList.remove("panning");
@@ -446,10 +509,17 @@ stage.addEventListener("pointerup", (e) => {
   const t = document.elementFromPoint(e.clientX, e.clientY);
   if (!t) return;
   if (clickHooks.some((h) => h(e, t))) return;
-  const ref = pick(t, e.altKey);
+  let deeper = e.altKey;
+  if (e.pointerType !== "mouse") {
+    const now = e.timeStamp;
+    deeper = now - lastTap.t < 350 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 24;
+    lastTap = deeper ? { t: 0, x: 0, y: 0 } : { t: now, x: e.clientX, y: e.clientY };
+  }
+  const ref = pick(t, deeper);
   if (ref || !e.shiftKey) select(ref, e.shiftKey);
 });
 stage.addEventListener("dblclick", (e) => {
+  if (lastPointer !== "mouse") return; // touch double-taps are handled in pointerup
   const t = document.elementFromPoint(e.clientX, e.clientY);
   const ref = t && pick(t, true);
   if (ref) select(ref);
@@ -548,6 +618,9 @@ function toggleLayers() {
   $("layersBtn").setAttribute("aria-pressed", String(!hidden));
   drawOverlay();
 }
+
+// phones and small tablets start with the canvas, not the layers panel
+if (narrow.matches || (coarse.matches && innerWidth < 1024)) toggleLayers();
 
 $("copyBtn").addEventListener("click", copyLink);
 $("copyBtn").querySelector("kbd")!.textContent = `${MOD}C`;

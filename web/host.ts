@@ -125,6 +125,10 @@ export function sidePanels(host: ViewerHost): SidePanels {
   addEventListener("resize", inset);
   return {
     show(name, el, close) {
+      if (!el.dataset.closeWired) {
+        el.dataset.closeWired = "1";
+        el.querySelector("[data-close]")?.addEventListener("click", () => open?.el === el && open.close());
+      }
       if (open && open.name !== name) {
         const prev = open;
         open = null;
