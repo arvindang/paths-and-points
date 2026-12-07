@@ -10,6 +10,30 @@ npm run smoke        # second terminal
 
 Add `http://localhost:8788/mcp` to your agent as a Streamable HTTP MCP server, then ask it for a poster.
 
+## What the agent can draw
+
+- **Shapes and paths**: rect, ellipse, polygon, star, line, and SVG path data, with fills, strokes, gradients, opacity, blend modes, blur and shadows.
+- **Path ops**: boolean (union, subtract, intersect, exclude), offset, outline stroke and simplify. Sources stay in the doc, so they're still editable and linkable.
+- **Type**: any Google Fonts family, shaped with kerning, ligatures and OpenType features, variable axes, area type that wraps and justifies, and type on a path. Each glyph is addressable.
+- **Structure**: groups, clipping masks, repeats (in a line, on a grid or around a center), reusable symbols with per-instance overrides, and PNG/JPEG images.
+
+## MCP tools
+
+| Tool | What |
+|---|---|
+| `create_doc` | New doc (optionally with its first version); returns the link |
+| `get_doc` | Doc JSON, layer index per artboard with measured bounds, warnings, history, open comments, notes |
+| `resolve` | What a link's `#refs` point at now: live, renamed or removed, the layer's JSON, measured facts (bounds, anchors, glyphs), and whether it changed since the person looked. A comment link (`?c=<id>`) returns the thread |
+| `render` | An artboard as a PNG, or a close-up of given refs |
+| `start_edit` | Claim the doc for 10 min with a task and the refs you'll touch |
+| `write_doc` | Replace the whole doc (`renames` keeps links) |
+| `edit_layers` | The scoped edit |
+| `release_edit` | Give up a claim |
+| `find_fonts` | Search Google Fonts families, with weights and variable axes |
+| `add_image` | Add a PNG or JPEG from a URL or base64 |
+| `comment` | Reply to, resolve or start a comment thread |
+| `write_notes` | Replace an artboard's notes (whole markdown doc, with `base_version`) |
+
 ## Viewer keys
 
 | Key | Does |
@@ -30,7 +54,7 @@ Add `http://localhost:8788/mcp` to your agent as a Streamable HTTP MCP server, t
 | V | History: click a version to view it read-only (`?v=N&pin`) |
 | D | Compare the version shown (or the one before latest) with the latest; O toggles side by side / onion skin, ←/→ the onion opacity |
 | + / − | Zoom |
-| Drag, scroll | Pan |
+| Drag, Space+drag, scroll | Pan |
 | ⌘/Ctrl+scroll, pinch | Zoom |
 
 ## Comments, notes and history
@@ -40,3 +64,11 @@ People pin comment threads to an artboard point, a layer, a repeat instance, an 
 ## Export
 
 SVG and PNG are exact (images are embedded as data URIs). PDF is vector: paths and outlined type as PDF curves, gradients as PDF shadings, opacity and blend modes kept, clips kept, images embedded at their own resolution (JPEG as-is). Pages are sized at 96 px per inch (1 px = 0.75 pt). Left out of PDF: blur and drop shadows, and the alpha of gradient stops (colors are kept).
+
+## Deploy
+
+Not deployed yet. Before `npm run deploy`, create the R2 bucket: `npx wrangler r2 bucket create paths-and-points-media`.
+
+## License
+
+[FSL-1.1-ALv2](LICENSE.md). Use, modify and self-host it for anything except a competing hosted service; each version becomes Apache 2.0 two years after it's released.
