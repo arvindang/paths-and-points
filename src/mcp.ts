@@ -4,7 +4,8 @@ import { z } from "zod";
 import type { Env } from "./index.ts";
 import { links, newDocId, parseLink } from "./ids.ts";
 import { clientFromUserAgent, countryOf, track } from "./analytics.ts";
-import { type Alias, type CommitResult, ToolError, checkDoc } from "./doc-file.ts";
+import { type Alias, type CommentAuthor, type CommitResult, ToolError, checkDoc } from "./doc-file.ts";
+import type { ArtboardNotes, Thread } from "./collab.ts";
 import { type VectorDoc, formatRef, parseRef, schemaDoc } from "./schema.ts";
 import { type EditOp, allIds, didYouMean, findLayer, refProblem } from "./tree.ts";
 import type { LayerFacts, Rendered } from "./render.ts";
@@ -24,6 +25,10 @@ The contract (structural only, the design itself is yours):
 6. Edit only what's linked. Change the referenced layers with edit_layers (a glyph is changed through its text layer's glyphs; an anchor through its path's d or its shape's parameters) and leave everything else as it is. write_doc replaces the whole doc: use it for a new design or when the person asks for a broad change.
 7. Look at your work. render returns the artboard as an image (or a close-up of some refs). Render after every substantial change and fix what you see before you report back.
 
+Comments: people pin comment threads to artboards, layers, instances, anchors or glyphs in the viewer. get_doc lists the open ones. Call resolve on a comment link (…?c=<id>): it returns the thread, what it's pinned to now (renames are followed) and the pinned ref's facts. When you've addressed one, reply with what you changed and resolve it with comment; if it needs the person's call, reply and leave it open. comment can also start a thread on a ref, to ask the person something about it. A write that removes something with an open comment warns you.
+
+Notes: each artboard has one markdown notes doc that people and agents both edit. It holds what the drawing can't show: the brief, constraints, decisions and open questions. Never a description of the layers; the doc already says that. get_doc returns the notes; write_notes replaces one artboard's (send the whole doc with the base_version you read). Read them before changing a design, keep what people wrote, and point at things with [text](#<ref>), e.g. [the O](#title.glyph:2).
+
 Workflow: get_doc first. To change a doc: start_edit (claims it for 10 minutes; the viewer shows your task and highlights the refs you name) → edit_layers or write_doc with the lock and the base_version it returned. A write is rejected if the doc is invalid (the error lists every problem) or someone saved after your base_version; nothing is applied in either case. Render warnings (a font that didn't load, a missing glyph, a layer off the artboard) come back with each save. find_fonts lists Google Fonts families with their weights.
 
 Document format:
@@ -41,13 +46,23 @@ interface ToolEvent { docId?: string; detail?: string; size?: number; warnings?:
 export const errorKind = (message: string) =>
   /didn't pass its lock/i.test(message) ? "no_lock"
   : /being edited by another session|version conflict/i.test(message) ? "conflict"
-  : /couldn't read|no refs in that link/i.test(message) ? "bad_link"
+  : /couldn't read|no refs in that link|pass a comment link|pin a new comment/i.test(message) ? "bad_link"
   : /^invalid (doc|edit)/i.test(message) ? "invalid"
   : /too large/i.test(message) ? "too_large"
   : /not found/i.test(message) ? "not_found"
   : "error";
 
-const iso = (ms: number) => new Date(ms).toISOString();
+const iso = (ms: number | null) => new Date(ms ?? 0).toISOString();
+
+/** A short label for who's commenting, from the client's User-Agent. */
+const agentName = (client: string) =>
+  /claude/.test(client) ? "Claude" : /cursor/.test(client) ? "Cursor" : /codex|openai/.test(client) ? "Codex" : /gemini/.test(client) ? "Gemini" : "Agent";
+const excerpt = (text: string, n = 160) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
+
+/** Refs the notes point at with [text](#ref) or [text](#a,b), in order, once each. */
+const noteRefs = (markdown: string) => [
+  ...new Set([...markdown.matchAll(/\]\(#([^)\s]+)\)/g)].flatMap((m) => m[1].split(",").map((r) => r.trim()).filter(Boolean))),
+];
 const ANCHOR_CAP = 64;
 
 /** One line per layer, in paint order: what get_doc and writes return for orientation. */
@@ -147,7 +162,11 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
   const saved = async (docId: string, res: unknown, ev: ToolEvent) => {
     const r = res as CommitResult;
     const rendered = await renderFor(docId, r.version, r.doc);
-    const warnings = [...r.warnings, ...rendered.warnings];
+    const orphans = r.orphaned.map(
+      (o) =>
+        `This write removed ${o.ref}, which has an open comment (${L.comment(docId, o.threadId)}): "${o.excerpt}". If that was the fix, reply and resolve it with comment; otherwise put it back (or rename instead of removing) so the comment stays pinned.`,
+    );
+    const warnings = [...orphans, ...r.warnings, ...rendered.warnings];
     ev.warnings = warnings.length;
     const ids = [...r.added, ...r.changed].filter((id) => rendered.facts[id]);
     return text({
@@ -168,9 +187,75 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
             }),
           }
         : {}),
+      ...(r.openComments
+        ? { open_comments: `${r.openComments} open on this doc. Reply to and resolve the ones this change addresses (resolve the comment link, then comment).` }
+        : {}),
       next: "render to look at the result.",
     });
   };
+
+  const agent: CommentAuthor = { id: `agent-${client.replace(/[^a-z0-9_-]/g, "").slice(0, 40) || "unknown"}`, name: agentName(client), kind: "agent" };
+
+  /** Notes refs that don't resolve as written in the current doc: renamed, removed or unknown. */
+  const staleRefs = async (stub: ReturnType<typeof stubFor>, doc: VectorDoc, refs: string[]) => {
+    const live = new Set(allIds(doc));
+    const parsed = refs.map((raw) => ({ raw, ref: parseRef(raw) }));
+    const aliases: Record<string, Alias> = await stub.lookupAliases(parsed.filter((x) => x.ref && !live.has(x.ref.id)).map((x) => x.ref!.id));
+    const out: string[] = [];
+    for (const { raw, ref } of parsed) {
+      if (!ref) out.push(`#${raw} is not a ref`);
+      else if (live.has(ref.id)) {
+        const problem = refProblem(doc, raw);
+        if (problem) out.push(`#${raw}: ${problem}`);
+      } else if (aliases[ref.id]?.newId) out.push(`#${raw} was renamed to ${formatRef(aliases[ref.id].newId!, ref.instance, ref.part, ref.index)} in v${aliases[ref.id].version}`);
+      else if (aliases[ref.id]) out.push(`#${raw} was removed in v${aliases[ref.id].version}`);
+      else out.push(`#${raw} isn't an artboard or layer in this doc`);
+    }
+    return out;
+  };
+
+  /** get_doc's notes block: artboards that have notes, plus a hint for the rest. */
+  const notesOut = async (stub: ReturnType<typeof stubFor>, doc: VectorDoc, all: ArtboardNotes[]) => {
+    const some = all.filter((n) => n.version > 0);
+    const out = await Promise.all(
+      some.map(async (n) => {
+        const stale = await staleRefs(stub, doc, noteRefs(n.body));
+        return { artboard: n.artboard, markdown: n.body, version: n.version, updated_by: n.updatedBy, updated_at: iso(n.updatedAt), ...(stale.length ? { stale_refs: stale } : {}) };
+      }),
+    );
+    const none = all.filter((n) => !n.version).map((n) => n.artboard);
+    return { artboards: out, ...(none.length ? { without_notes: none, note: "write_notes with base_version 0 to start an artboard's notes." } : {}) };
+  };
+
+  /** A thread as the agent reads it: what it's pinned to now, where on it, and the conversation. */
+  const commentOut = (docId: string, t: Thread) => ({
+    id: t.id,
+    link: L.comment(docId, t.id),
+    status: t.status,
+    pinned_to: {
+      ref: t.anchor.ref,
+      status: t.target.status,
+      ...(t.target.ref && t.target.ref !== t.anchor.ref ? { now: t.target.ref } : {}),
+      ...(t.target.since !== undefined ? { since: t.target.since } : {}),
+      ...(t.target.message ? { message: t.target.message } : {}),
+      ...(t.anchor.rel ? { at: t.anchor.rel, at_means: "fraction of the ref's bounds, [0,0] top-left" } : {}),
+    },
+    seen_version: t.anchor.version,
+    comments: t.comments.map((c) => ({ by: c.authorName, ...(c.authorKind === "agent" ? { agent: true } : {}), at: iso(c.createdAt), text: c.body })),
+    ...(t.status === "resolved" ? { resolved_by: t.resolvedBy, resolved_at: iso(t.resolvedAt) } : {}),
+  });
+
+  /** One line per open thread, for get_doc. */
+  const threadBrief = (docId: string, t: Thread) => ({
+    link: L.comment(docId, t.id),
+    pinned_to: t.anchor.ref,
+    ...(t.target.status === "renamed" ? { now: t.target.ref } : {}),
+    ...(t.target.status === "removed" ? { removed: true } : {}),
+    ...(t.target.status === "unknown" ? { detached: t.target.message } : {}),
+    by: t.comments[0]?.authorName,
+    text: excerpt(t.comments[0]?.body ?? ""),
+    ...(t.comments.length > 1 ? { replies: t.comments.length - 1 } : {}),
+  });
 
   // ---------- shared input shapes ----------
 
@@ -210,18 +295,18 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
     "get_doc",
     {
       title: "Get doc",
-      description: "Read a doc: its JSON, a layer index per artboard (paint order, what each layer draws through or contains, measured bounds), render warnings and recent history. Call this before editing. Pass version to read an older one (every version is kept).",
+      description: "Read a doc: its JSON, a layer index per artboard (paint order, what each layer draws through or contains, measured bounds), render warnings, recent history, open comments and each artboard's notes. Call this before editing. Pass version to read an older one (every version is kept).",
       inputSchema: { link: Link, version: z.number().int().min(0).optional().describe("Read this older version instead of the current one") },
       annotations: { readOnlyHint: true },
     },
     wrap("get_doc", async (a: { link: string; version?: number }, ev) => {
-      const { docId, refs } = parse(a.link);
+      const { docId, refs, commentId } = parse(a.link);
       const stub = stubFor(docId);
       const state = await stub.getState();
       const t = (await stub.getDoc(a.version)) as unknown as { version: number; doc: VectorDoc };
       if (a.version !== undefined) ev.detail = "old_version";
       const r = await renderFor(docId, t.version, t.doc);
-      const history = await stub.listVersions(10);
+      const [history, open, notes] = await Promise.all([stub.listVersions(10), stub.listThreads({ status: "open" }), stub.listNotes()]);
       const empty = t.doc.artboards.length === 0;
       return text({
         doc: {
@@ -235,6 +320,17 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
         artboards: layerIndex(t.doc, r),
         warnings: r.warnings.length ? r.warnings : "none",
         history: history.map((h) => ({ version: h.version, summary: h.summary, by: h.by, at: iso(h.at) })),
+        ...((open as Thread[]).length
+          ? {
+              open_comments: {
+                count: (open as Thread[]).length,
+                threads: (open as Thread[]).slice(0, 20).map((th) => threadBrief(docId, th)),
+                next: "resolve a comment link for the whole thread and what it points at now; when you've addressed one, reply and resolve it with comment.",
+              },
+            }
+          : {}),
+        notes: await notesOut(stub, state.doc as VectorDoc, notes as ArtboardNotes[]),
+        ...(commentId ? { comment_in_link: "This link points at a comment: call resolve with it." } : {}),
         ...(refs.length ? { refs_in_link: `This link points at ${refs.join(", ")}: call resolve with it.` } : {}),
         ...(empty ? { schema: schemaDoc(), next: "The doc is empty. Write the first version with write_doc." } : {}),
         json: t.doc,
@@ -247,18 +343,20 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
     {
       title: "Resolve refs",
       description:
-        "Say exactly what a link's #refs point at. For each ref: whether it's live, renamed (and what it is now) or removed; the layer's JSON; measured facts from the render (bounds, area, anchor points with handles, text lines and widths, glyph bounds, the font actually used); what draws it and what it contains; and, with ?v=<n> in the link, whether it changed since the person looked. Call this before editing anything a person linked.",
+        "Say exactly what a link's #refs point at. For each ref: whether it's live, renamed (and what it is now) or removed; the layer's JSON; measured facts from the render (bounds, area, anchor points with handles, text lines and widths, glyph bounds, the font actually used); what draws it and what it contains; and, with ?v=<n> in the link, whether it changed since the person looked. Call this before editing anything a person linked. A comment link (…?c=<id>) returns the whole thread too: what it's pinned to now (following renames) and every reply.",
       inputSchema: {
-        link: z.string().describe("Doc link with #<ref>,<ref>…, e.g. <origin>/d/<doc>?v=4#title.glyph:3,sun"),
+        link: z.string().describe("Doc link with #<ref>,<ref>…, or a comment link (…?c=<id>), e.g. <origin>/d/<doc>?v=4#title.glyph:3,sun"),
         refs: z.array(z.string()).max(50).optional().describe("Refs to resolve as well as (or instead of) the link's #fragment"),
       },
       annotations: { readOnlyHint: true },
     },
     wrap("resolve", async (a: { link: string; refs?: string[] }, ev) => {
       const p = parse(a.link);
-      const refs = [...new Set([...p.refs, ...(a.refs ?? [])])];
-      if (!refs.length) throw new ToolError("No refs in that link. Pass a link ending in #<layer> (or #<layer>.glyph:<n>, #<layer>.anchor:<n>; comma-separate several), or pass refs.");
       const stub = stubFor(p.docId);
+      const thread = p.commentId ? ((await stub.getThread(p.commentId)) as Thread) : null;
+      if (thread && p.version === undefined) p.version = thread.anchor.version;
+      const refs = [...new Set([...(thread ? [thread.anchor.ref] : []), ...p.refs, ...(a.refs ?? [])])];
+      if (!refs.length) throw new ToolError("No refs in that link. Pass a link ending in #<layer> (or #<layer>.glyph:<n>, #<layer>.anchor:<n>; comma-separate several), or pass refs.");
       const state = await stub.getState();
       const doc = state.doc as VectorDoc;
       const r = await renderFor(p.docId, state.version, doc);
@@ -305,13 +403,16 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
       });
       ev.size = refs.length;
       ev.warnings = misses;
-      ev.detail = misses ? "unknown_ref" : refs.some((x) => x.includes(".glyph")) ? "glyph" : refs.some((x) => x.includes(".anchor")) ? "anchor" : "layer";
+      ev.detail = thread ? "comment" : misses ? "unknown_ref" : refs.some((x) => x.includes(".glyph")) ? "glyph" : refs.some((x) => x.includes(".anchor")) ? "anchor" : "layer";
       return text({
         doc: { name: state.name, link: L.doc(p.docId), version: state.version, status: state.status, ...(state.task ? { working_on: state.task } : {}) },
         ...(p.version !== undefined ? { seen_version: p.version } : {}),
+        ...(thread ? { comment: commentOut(p.docId, thread) } : {}),
         refs: out,
         edit_scope: [...scope],
-        next: scope.size
+        next: thread
+          ? "Address the comment by changing edit_scope (start_edit → edit_layers), then reply with what you changed and resolve it with comment. If it needs the person's call, reply and leave it open."
+          : scope.size
           ? "Change only the edit_scope layers with edit_layers (after start_edit), then render to check. Layers drawn through a group or repeat move with it."
           : "None of these refs are live. Check did_you_mean, or ask the person for a fresh link.",
       });
@@ -503,6 +604,87 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
         families: found.map((f) => ({ family: f.family, category: f.category, weights: f.weights, italic: f.styles.includes("italic") })),
         ...(found.length ? {} : { next: "Nothing matched. Try a shorter fragment or a category." }),
       });
+    }),
+  );
+
+  server.registerTool(
+    "comment",
+    {
+      title: "Comment",
+      description:
+        "Comment threads, live in the viewer. With a comment link (…?c=<id>): text replies (a reply reopens a resolved thread), resolve: true resolves it, false reopens it; pass both to say what you changed and close it. With a doc link and a ref (the link's one #ref, or ref): starts a new thread pinned there (an artboard, layer, layer:n, layer.anchor:k or text.glyph:k), e.g. to ask the person about it.",
+      inputSchema: {
+        link: z.string().describe("Comment link <origin>/d/<doc>?c=<id>, or a doc link with the #ref to pin a new thread to"),
+        text: z.string().max(4000).optional().describe("Your comment or reply. Plain text"),
+        resolve: z.boolean().optional().describe("true resolves the thread, false reopens it"),
+        ref: z.string().optional().describe("Ref to pin a new thread to, instead of the link's #ref"),
+      },
+    },
+    wrap("comment", async ({ link, text: body, resolve, ref }: { link: string; text?: string; resolve?: boolean; ref?: string }, ev) => {
+      const p = parse(link);
+      const stub = stubFor(p.docId);
+      const reply = !!body?.trim();
+      if (!p.commentId) {
+        const target = ref ?? (p.refs.length === 1 ? p.refs[0] : undefined);
+        if (!target) throw new ToolError("To pin a new comment, pass a doc link with one #ref (or pass ref). To reply to or resolve a thread, pass a comment link (…?c=<id>).");
+        if (!reply) throw new ToolError("A new comment needs text.");
+        const state = await stub.getState();
+        const doc = state.doc as VectorDoc;
+        const problem = refProblem(doc, target);
+        if (problem) throw new ToolError(`Can't pin a comment to "${target}": ${problem}.`);
+        const f = refFacts(doc, await renderFor(p.docId, state.version, doc), target);
+        if (!f.ok) throw new ToolError(`Can't pin a comment to "${target}": ${f.message}.`);
+        const t = (await stub.createThread({ ref: target, version: state.version, body: body!, author: agent })) as Thread;
+        ev.detail = "create";
+        return text({ comment_link: L.comment(p.docId, t.id), pinned_to: t.anchor.ref, status: t.status, next: "The person sees it in the viewer. Read replies with resolve on the comment link." });
+      }
+      if (!reply && resolve === undefined) throw new ToolError("Pass text to reply, resolve to resolve or reopen, or both.");
+      let thread = (reply ? await stub.reply(p.commentId, body!, agent) : await stub.getThread(p.commentId)) as Thread;
+      if (resolve !== undefined) thread = (await stub.setThreadStatus(p.commentId, resolve ? "resolved" : "open", agent.name)) as Thread;
+      ev.detail = reply ? (resolve ? "reply_resolve" : "reply") : resolve ? "resolve" : "reopen";
+      return text({ comment_link: L.comment(p.docId, thread.id), status: thread.status, replies: thread.comments.length - 1 });
+    }),
+  );
+
+  server.registerTool(
+    "write_notes",
+    {
+      title: "Write notes",
+      description:
+        "Replace one artboard's notes: the markdown doc beside it that people and agents both edit. Send the whole document, not a diff. People edit notes in the viewer too, so read them with get_doc first, keep what they wrote, and pass base_version (0 for an artboard without notes); the write is rejected if someone saved since. No claim needed. Empty markdown clears them.",
+      inputSchema: {
+        link: Link,
+        artboard: z.string().optional().describe("Artboard whose notes these are. Defaults to the only artboard, or the one the link's #ref is on"),
+        markdown: z.string().max(20000).describe("The full notes, in markdown. Point at layers, anchors or glyphs with [text](#<ref>)"),
+        base_version: z.number().int().min(0).optional().describe("The notes version you read from get_doc. Required once the artboard has notes"),
+      },
+    },
+    wrap("write_notes", async ({ link, artboard, markdown, base_version }: { link: string; artboard?: string; markdown: string; base_version?: number }, ev) => {
+      const p = parse(link);
+      const stub = stubFor(p.docId);
+      const state = await stub.getState();
+      const doc = state.doc as VectorDoc;
+      let ab = artboard;
+      if (!ab && p.refs.length) {
+        const id = parseRef(p.refs[0])?.id;
+        ab = doc.artboards.find((a) => a.id === id)?.id ?? (id ? findLayer(doc, id)?.artboard.id : undefined);
+      }
+      if (!ab && doc.artboards.length === 1) ab = doc.artboards[0].id;
+      if (!ab) throw new ToolError(`Pass artboard: notes belong to one artboard${doc.artboards.length ? ` (artboards: ${doc.artboards.map((a) => a.id).join(", ")})` : ", and this doc has none yet"}.`);
+      ev.size = markdown.length;
+      if (base_version === undefined) {
+        const cur = (await stub.getNotes(ab)) as ArtboardNotes;
+        if (cur.version) {
+          throw new ToolError(
+            `Artboard "${ab}" already has notes (v${cur.version}, last edited by ${cur.updatedBy}). Read them with get_doc, keep what's there, and call again with base_version: ${cur.version}.`,
+          );
+        }
+      }
+      ev.detail = base_version ? "edit" : "new";
+      const notes = (await stub.writeNotes({ artboard: ab, body: markdown, baseVersion: base_version, by: { name: agent.name, kind: "agent" } })) as ArtboardNotes;
+      const warnings = await staleRefs(stub, doc, noteRefs(notes.body));
+      ev.warnings = warnings.length;
+      return text({ doc_link: L.doc(p.docId), artboard: ab, notes_version: notes.version, ...(warnings.length ? { warnings } : {}) });
     }),
   );
 

@@ -1,5 +1,8 @@
 // The viewer: artboards rendered by the Worker, inlined as SVG on a pan/zoom stage. People select
 // layers, glyphs and anchors and copy links to them; the agent's edits arrive over the WebSocket.
+// Comments, notes, history and compare live in their own modules (web/collab.ts), built on ViewerHost.
+import type { ViewerHost } from "./host";
+import { initCollab } from "./collab";
 
 type Vec2 = [number, number];
 interface Box { x: number; y: number; w: number; h: number }
@@ -24,6 +27,8 @@ interface DocState {
   id: string;
   name: string;
   version: number;
+  /** The doc's current version (version is a past one while pinned). */
+  latest: number;
   status: "ready" | "working";
   task: string | null;
   scope: string[];
@@ -49,6 +54,13 @@ const hiddenInView = new Set<string>();
 const origins = new Map<string, Vec2>();
 const view = { x: 0, y: 0, z: 1 };
 let fitted = false;
+const query = new URLSearchParams(location.search);
+/** ?v=N&pin: viewing vN read-only (history). A plain ?v=N is only the version a link was copied at. */
+let pinned: number | null = query.has("pin") && Number(query.get("v")) >= 0 && query.get("v") ? Number(query.get("v")) : null;
+const bus = new EventTarget();
+const emit = (type: string, detail?: unknown) => bus.dispatchEvent(new CustomEvent(type, { detail }));
+const keyHooks: ((e: KeyboardEvent) => boolean)[] = [];
+const clickHooks: ((e: PointerEvent, t: Element) => boolean)[] = [];
 
 // ---------- refs ----------
 
@@ -78,13 +90,14 @@ function refBox(ref: string): Box | null {
 // ---------- load + render ----------
 
 async function load() {
-  const res = await fetch(`/api/docs/${docId}`);
+  const res = await fetch(`/api/docs/${docId}${pinned != null ? `?v=${pinned}` : ""}`);
   if (!res.ok) {
     document.body.innerHTML = `<main class="home-main"><h1>Doc not found</h1><p>Check the link, or <a href="/">start a new one</a>.</p></main>`;
     document.body.classList.add("home");
     return;
   }
   state = (await res.json()) as DocState;
+  if (pinned != null && state.version !== pinned) pinned = null;
   draw();
 }
 
@@ -93,7 +106,8 @@ function draw() {
   document.title = `${state.name} · Paths & Points`;
   const name = $<HTMLInputElement>("docName");
   if (document.activeElement !== name) name.value = state.name;
-  $("version").textContent = `v${state.version}`;
+  $("version").textContent = pinned != null ? `v${state.version} of ${state.latest}` : `v${state.version}`;
+  document.body.classList.toggle("pinned", pinned != null);
   const r = state.render;
   // artboards side by side
   origins.clear();
@@ -131,6 +145,7 @@ function draw() {
   drawLayers();
   drawWorking();
   update();
+  emit("draw");
 }
 
 const union = (bs: (Box | null)[]) => {
@@ -236,6 +251,7 @@ function drawOverlay() {
     const b = refBox(selection[0]);
     if (b) overlay.append(tag(b, `#${selection[0]}`));
   }
+  emit("view");
 }
 
 // ---------- layers panel ----------
@@ -420,6 +436,7 @@ stage.addEventListener("pointerup", (e) => {
   if ((e.target as Element).classList?.contains("anchor")) return;
   const t = document.elementFromPoint(e.clientX, e.clientY);
   if (!t) return;
+  if (clickHooks.some((h) => h(e, t))) return;
   const ref = pick(t, e.altKey);
   if (ref || !e.shiftKey) select(ref, e.shiftKey);
 });
@@ -548,7 +565,7 @@ document.addEventListener("keydown", (e) => {
   const rect = stage.getBoundingClientRect();
   switch (e.key) {
     case " ": space = true; stage.classList.add("space"); e.preventDefault(); break;
-    case "Escape": select(null); $("exportMenu").hidden = true; break;
+    case "Escape": if (!keyHooks.some((h) => h(e))) select(null); $("exportMenu").hidden = true; break;
     case "c": case "C": copyLink(); break;
     case "f": case "F": fit(selection.length ? pad(union(selection.map(refBox))!, 40) : null); break;
     case "l": case "L": toggleLayers(); break;
@@ -556,6 +573,7 @@ document.addEventListener("keydown", (e) => {
     case "h": case "H": if (selection.length) toggleHidden([...new Set(selection.map((s) => parseRef(s)!.id))]); break;
     case "+": case "=": zoomAt(1.25, rect.width / 2, rect.height / 2); break;
     case "-": case "_": zoomAt(0.8, rect.width / 2, rect.height / 2); break;
+    default: if (keyHooks.some((h) => h(e))) e.preventDefault();
   }
 });
 document.addEventListener("keyup", (e) => {
@@ -600,9 +618,15 @@ function connect() {
   ws.onmessage = (m) => {
     if (m.data === "pong") return;
     const msg = JSON.parse(m.data) as ServerMessage;
-    if (msg.type === "doc") {
+    emit("message", msg);
+    if (msg.type === "doc" && pinned != null && state) {
+      state.latest = msg.version;
+      $("version").textContent = `v${state.version} of ${state.latest}`;
+      emit("doc");
+    } else if (msg.type === "doc") {
       reloading ??= load().finally(() => (reloading = null));
       if (msg.version) toast(`Updated to v${msg.version}`);
+      emit("doc");
     } else if (msg.type === "claim" && state) {
       state.status = msg.status;
       state.task = msg.task;
@@ -616,6 +640,70 @@ function connect() {
   };
 }
 setInterval(() => ws?.readyState === WebSocket.OPEN && ws.send("ping"), 25000);
+
+// ---------- host for the collaboration modules ----------
+
+function showVersion(v: number | null) {
+  const url = new URL(location.href);
+  if (v == null || v === state?.latest) {
+    pinned = null;
+    url.searchParams.delete("pin");
+    url.searchParams.delete("v");
+  } else {
+    pinned = v;
+    url.searchParams.set("v", String(v));
+    url.searchParams.set("pin", "");
+  }
+  history.replaceState(null, "", url.toString().replace(/pin=(&|$|#)/, "pin$1"));
+  reloading ??= load().finally(() => (reloading = null));
+}
+
+let rightInset = 0;
+const host: ViewerHost = {
+  docId,
+  stage,
+  shownVersion: () => state?.version ?? 0,
+  latest: () => state?.latest ?? 0,
+  pinned: () => pinned,
+  showVersion,
+  artboards: () => state?.render.artboards.map((a) => ({ id: a.id, size: a.size })) ?? [],
+  has: (id) => !!state?.render.facts[id],
+  refBox,
+  toScreen,
+  toWorld: (cx, cy) => {
+    const r = stage.getBoundingClientRect();
+    return [(cx - r.left - view.x) / view.z, (cy - r.top - view.y) / view.z];
+  },
+  artboardAt: (p) => {
+    for (const a of state?.render.artboards ?? []) {
+      const o = origins.get(a.id);
+      if (o && p[0] >= o[0] && p[0] <= o[0] + a.size[0] && p[1] >= o[1] && p[1] <= o[1] + a.size[1]) return { id: a.id, origin: o, size: a.size };
+    }
+    return null;
+  },
+  pick: (t) => pick(t, false),
+  selection: () => selection,
+  select: (refs) => {
+    selection = refs.filter((s) => parseRef(s));
+    update();
+  },
+  focus: (refs) => {
+    const b = union(refs.map(refBox));
+    if (b) fit(pad(b, Math.max(b.w, b.h) * 0.6 + 60));
+  },
+  currentArtboard,
+  toast,
+  setRightInset: (px) => {
+    if (px === rightInset) return;
+    rightInset = px;
+    stage.style.right = `${px}px`;
+    drawOverlay();
+  },
+  on: (event, fn) => bus.addEventListener(event, (e) => fn((e as CustomEvent).detail)),
+  onKey: (fn) => keyHooks.push(fn),
+  onCanvasClick: (fn) => clickHooks.push(fn),
+};
+initCollab(host);
 
 $("mcpUrl").textContent = `${location.origin}/mcp`;
 selection = location.hash.slice(1).split(",").map((s) => decodeURIComponent(s).trim()).filter((s) => parseRef(s));

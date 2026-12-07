@@ -1,4 +1,4 @@
-import { VectorDocFile } from "./doc-file.ts";
+import { type CommentAuthor, VectorDocFile } from "./doc-file.ts";
 import { handleMcp } from "./mcp.ts";
 import { newDocId } from "./ids.ts";
 import { countryOf, track } from "./analytics.ts";
@@ -18,6 +18,7 @@ const json = (data: unknown, status = 200) => new Response(JSON.stringify(data),
 /** Errors are {error}; the status comes from the message, so keep wording in step with this (and mcp.ts errorKind). */
 const errorStatus = (message: string) =>
   /version conflict|being edited by another session/i.test(message) ? 409
+  : /written in another browser/i.test(message) ? 403
   : /too large/i.test(message) ? 413
   : /not found/i.test(message) ? 404
   : 400;
@@ -75,8 +76,62 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       }
       if (!(await s.exists())) return json({ error: "not_found" }, 404);
       const state = await s.getState();
+      // ?v=<n>: that version, read-only (history). latest is always the current version.
+      const v = url.searchParams.get("v");
+      if (v && /^\d+$/.test(v) && Number(v) !== state.version) {
+        const t = (await s.getDoc(Number(v))) as unknown as { version: number; doc: VectorDoc; summary: string; by: string; at: number };
+        const r = await renderFor(m[1], t.version, t.doc);
+        return json({ ...state, version: t.version, doc: t.doc, latest: state.version, render: r });
+      }
       const r = await renderFor(m[1], state.version, state.doc as VectorDoc);
-      return json({ ...state, render: r });
+      return json({ ...state, latest: state.version, render: r });
+    }
+
+    // history: versions newest first, and what changed between two of them
+    m = path.match(/^\/api\/docs\/([a-z0-9]+)\/(history|diff)$/);
+    if (m && request.method === "GET") {
+      const s = stub(m[1]);
+      if (!(await s.exists())) return json({ error: "not_found" }, 404);
+      if (m[2] === "history") return json({ versions: await s.listVersions(Number(url.searchParams.get("limit")) || 200) });
+      const from = Number(url.searchParams.get("from")), to = url.searchParams.get("to");
+      if (!Number.isInteger(from) || from < 0) return json({ error: "Pass from=<version>." }, 400);
+      return json(await s.diffVersions(from, to && /^\d+$/.test(to) ? Number(to) : undefined));
+    }
+
+    // comments: people in the viewer. The agent's side is get_doc, resolve and the comment MCP tool.
+    m = path.match(/^\/api\/docs\/([a-z0-9]+)\/comments(?:\/([a-z0-9]+))?(?:\/([a-z0-9]+))?$/);
+    if (m) {
+      const [, docId, threadId, commentId] = m;
+      const s = stub(docId);
+      if (!(await s.exists())) return json({ error: "not_found" }, 404);
+      if (request.method === "GET" && !commentId) return json(threadId ? await s.getThread(threadId) : { threads: await s.listThreads() });
+      const body = (await request.json().catch(() => ({}))) as {
+        ref?: string; rel?: unknown; version?: number; body?: string; status?: string; secret?: string;
+        author?: { id?: string; name?: string; secret?: string };
+      };
+      const author: CommentAuthor = { id: String(body.author?.id ?? ""), name: String(body.author?.name ?? ""), secret: body.author?.secret, kind: "person" };
+      if (request.method === "POST" && !threadId) {
+        const version = Number.isInteger(body.version) ? body.version : undefined;
+        return json(await s.createThread({ ref: String(body.ref ?? ""), rel: body.rel, version, body: String(body.body ?? ""), author }), 201);
+      }
+      if (request.method === "POST" && threadId && !commentId) return json(await s.reply(threadId, String(body.body ?? ""), author));
+      if (request.method === "PATCH" && threadId && !commentId) {
+        return json(await s.setThreadStatus(threadId, body.status === "resolved" ? "resolved" : "open", String(body.author?.name ?? "")));
+      }
+      if (request.method === "DELETE" && threadId && commentId) return json({ thread: await s.deleteComment(threadId, commentId, body.secret) });
+      return json({ error: "Method not allowed" }, 405);
+    }
+
+    // notes, one per artboard: people in the viewer. The agent's side is get_doc and write_notes.
+    m = path.match(/^\/api\/docs\/([a-z0-9]+)\/notes(?:\/([a-z][a-z0-9-]*))?$/);
+    if (m) {
+      const s = stub(m[1]);
+      if (!(await s.exists())) return json({ error: "not_found" }, 404);
+      if (request.method === "GET") return json(m[2] ? await s.getNotes(m[2]) : { notes: await s.listNotes() });
+      if (request.method !== "PUT" || !m[2]) return json({ error: "Method not allowed" }, 405);
+      const body = (await request.json().catch(() => ({}))) as { body?: string; baseVersion?: number; by?: string };
+      const baseVersion = Number.isInteger(body.baseVersion) ? body.baseVersion : undefined;
+      return json(await s.writeNotes({ artboard: m[2], body: String(body.body ?? ""), baseVersion, by: { name: String(body.by ?? ""), kind: "person" } }));
     }
 
     m = path.match(/^\/api\/docs\/([a-z0-9]+)\/ws$/);
