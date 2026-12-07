@@ -35,7 +35,8 @@ export interface LayerFacts {
   instances?: { n: number; bounds: Box | null }[];
   anchors?: Anchor[];
   area?: number;
-  text?: { font: string; lines: { text: string; width: number; baseline: number }[]; ascent: number; descent: number; missing?: string[]; error?: string };
+  /** baseline is null for type on a path; the rest (overflow, axes, features, box, path) comes from src/text.ts. */
+  text?: { font: string; lines: { text: string; width: number; baseline: number }[]; ascent: number; descent: number; missing?: string[]; error?: string; [more: string]: unknown };
   glyphs?: { n: number; chars: string; line: number; bounds: Box | null }[];
 }
 
@@ -185,17 +186,18 @@ export function render(doc: VectorDoc, fonts: FontSet): Rendered {
       if (n.text) {
         const t = n.text;
         f.text = {
-          font: `${t.font.family} ${t.font.weight}${t.font.style === "italic" ? " italic" : ""}`,
+          font: t.label,
           lines: t.lines.map((x) => ({ text: x.text, width: round(x.width), baseline: round(x.baseline) })),
           ascent: round(t.ascent),
           descent: round(t.descent),
           ...(t.missing.length ? { missing: t.missing } : {}),
           ...(t.error ? { error: t.error } : {}),
+          ...t.facts,
         };
         f.glyphs = t.glyphs.map((g) => ({ n: g.n, chars: g.chars, line: g.line, bounds: roundBox(g.box) }));
       }
       const kind = kindOf(l);
-      if (kind.children) f.contains = childrenOf(l);
+      if (kind.children && childrenOf(l).length) f.contains = childrenOf(l);
       if (kind.instances) f.instances = (n.children ?? []).map((c, i) => ({ n: i + 1, bounds: roundBox(nodeBox(c)) }));
       facts[l.id] = f;
       if (kind.instances) {

@@ -23,7 +23,7 @@ export async function renderFor(docId: string, version: number, doc: VectorDoc):
   const fonts = await loadFonts(fontsNeeded(doc));
   const out = render(doc, fonts);
   // a font that failed to load (network) shouldn't pin a broken render to this version
-  if (![...fonts.values()].some((f) => typeof f === "string")) {
+  if (![...fonts.values()].some((f) => typeof f === "string" || f.retry)) {
     renders.set(key, out);
     while (renders.size > CACHE) renders.delete(renders.keys().next().value!);
   }

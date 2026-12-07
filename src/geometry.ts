@@ -327,7 +327,7 @@ function arcToCubics(p0: Vec2, rx: number, ry: number, phiDeg: number, large: bo
   return out;
 }
 
-/** opentype.js path commands (already y-down) to subpaths. */
+/** Font path commands (already y-down) to subpaths. */
 export function fromCommands(cmds: { type: string; x?: number; y?: number; x1?: number; y1?: number; x2?: number; y2?: number }[]): Geometry {
   const out: Geometry = [];
   let cur: Subpath | null = null;

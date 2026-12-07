@@ -19,12 +19,12 @@ The contract (structural only, the design itself is yours):
 1. A doc is one JSON document: {"units":"px","swatches":{…},"fonts":{…},"artboards":[{"id","size":[w,h],"layers":[…]}]}. Layers paint in list order, first at the back. Text is set from real font outlines and drawn as paths, so what you get back is exact.
 2. Every artboard and layer has an id you choose: a lowercase slug that says what it is (sun, horizon, title, ray). Not its type alone (ellipse-3) and not its history (title-v2). Ids are the addresses people link to, unique across the doc.
 3. Ids are stable. Never renumber or rename to tidy up. When you rewrite the whole doc, keep the id of every layer that is still the same thing. Rename only when a layer's meaning changes, with edit_layers op "rename" (or renames on write_doc): old links then follow it.
-4. A link like <origin>/d/<doc>#title.glyph:3,horizon points at things: a bare id is a whole layer or artboard, rays:7 is the 7th instance of a repeat, horizon.anchor:4 is the 4th anchor point of a shape or path, title.glyph:3 is the 3rd glyph of a text layer (whitespace skipped). Refs are comma-separated; ?v=<n> is the version the person was looking at.
+4. A link like <origin>/d/<doc>#title.glyph:3,horizon points at things: a bare id is a whole layer or artboard, rays:7 is the 7th instance of a repeat, horizon.anchor:4 is the 4th anchor point of a shape or path, title.glyph:3 is the glyph at the 3rd visible character of a text layer (whitespace skipped; a ligature is one glyph, numbered by its first character). Refs are comma-separated; ?v=<n> is the version the person was looking at.
 5. When a message has a link with #refs, call resolve on it before changing anything. It says what each ref is: the layer's JSON, its measured bounds, anchors or glyphs, what draws it and what it contains, and whether it changed since the person looked.
 6. Edit only what's linked. Change the referenced layers with edit_layers (a glyph is changed through its text layer's glyphs; an anchor through its path's d or its shape's parameters) and leave everything else as it is. write_doc replaces the whole doc: use it for a new design or when the person asks for a broad change.
 7. Look at your work. render returns the artboard as an image (or a close-up of some refs). Render after every substantial change and fix what you see before you report back.
 
-Workflow: get_doc first. To change a doc: start_edit (claims it for 10 minutes; the viewer shows your task and highlights the refs you name) → edit_layers or write_doc with the lock and the base_version it returned. A write is rejected if the doc is invalid (the error lists every problem) or someone saved after your base_version; nothing is applied in either case. Render warnings (a font that didn't load, a missing glyph, a layer off the artboard) come back with each save. find_fonts lists Google Fonts families with their weights.
+Workflow: get_doc first. To change a doc: start_edit (claims it for 10 minutes; the viewer shows your task and highlights the refs you name) → edit_layers or write_doc with the lock and the base_version it returned. A write is rejected if the doc is invalid (the error lists every problem) or someone saved after your base_version; nothing is applied in either case. Render warnings (a font that didn't load, a missing glyph, a layer off the artboard) come back with each save. find_fonts lists Google Fonts families with their weights and variable axes.
 
 Document format:
 ${schemaDoc()}`;
@@ -92,10 +92,11 @@ function refFacts(doc: VectorDoc, r: Rendered, ref: string): { ok: true; out: Re
     return { ok: true, out: { kind: "anchor", layer: p.id, type: layer.type, n: p.index, at: a.at, ...(a.in ? { handle_in: a.in } : {}), ...(a.out ? { handle_out: a.out } : {}), subpath: a.subpath, of: f.anchors!.length } };
   }
   if (p.part === "glyph") {
-    const g = f.glyphs?.[p.index! - 1];
-    if (!g) return { ok: false, message: `"${p.id}" has ${f.glyphs?.length ?? 0} glyphs` };
-    const o = layer.type === "text" ? layer.glyphs?.[String(p.index)] : undefined;
-    return { ok: true, out: { kind: "glyph", layer: p.id, n: p.index, chars: g.chars, line: g.line, bounds: g.bounds, font: f.text?.font, size: layer.type === "text" ? layer.size : undefined, ...(o ? { override: o } : {}), of: f.glyphs!.length } };
+    // glyph numbers count visible characters; a ligature covers the numbers of all its characters
+    const g = f.glyphs?.find((x) => x.n === p.index) ?? f.glyphs?.find((x) => p.index! > x.n && p.index! < x.n + [...x.chars].length);
+    if (!g) return { ok: false, message: `"${p.id}" has no glyph ${p.index} (glyphs: ${f.glyphs?.map((x) => x.n).join(", ") || "none"})` };
+    const o = layer.type === "text" ? layer.glyphs?.[String(g.n)] : undefined;
+    return { ok: true, out: { kind: "glyph", layer: p.id, n: g.n, chars: g.chars, ...(g.n !== p.index ? { note: `character ${p.index} is part of glyph ${g.n}, the ligature "${g.chars}"` } : {}), line: g.line, bounds: g.bounds, font: f.text?.font, size: layer.type === "text" ? layer.size : undefined, ...(o ? { override: o } : {}), of: f.glyphs!.length } };
   }
   const { anchors, glyphs, ...rest } = f as LayerFacts;
   return {
@@ -489,7 +490,7 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
     "find_fonts",
     {
       title: "Find fonts",
-      description: "Search the Google Fonts families text layers can use: name, category, weights and styles. Pass a name fragment, a category, or both.",
+      description: "Search the Google Fonts families text layers can use: name, category, weights, styles and, for variable families, their axes with ranges (use them in font.axes). Pass a name fragment, a category, or both.",
       inputSchema: {
         query: z.string().max(64).optional().describe("Part of a family name, e.g. 'grotesk'"),
         category: z.enum(["serif", "sans-serif", "display", "handwriting", "monospace"]).optional(),
@@ -500,7 +501,7 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
       const found = await searchFamilies(a.query ?? "", a.category);
       ev.size = found.length;
       return text({
-        families: found.map((f) => ({ family: f.family, category: f.category, weights: f.weights, italic: f.styles.includes("italic") })),
+        families: found.map((f) => ({ family: f.family, category: f.category, weights: f.weights, italic: f.styles.includes("italic"), ...(f.axes ? { axes: f.axes } : {}) })),
         ...(found.length ? {} : { next: "Nothing matched. Try a shorter fragment or a category." }),
       });
     }),
