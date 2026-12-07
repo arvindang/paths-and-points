@@ -58,6 +58,9 @@ const parseRef = (s: string) => {
   return m ? { id: m[1], instance: m[2] ? Number(m[2]) : undefined, part: m[3] as "anchor" | "glyph" | undefined, index: m[4] ? Number(m[4]) : undefined } : null;
 };
 
+/** The glyph a glyph number points at: numbers count visible characters, and a ligature covers all of its characters'. */
+const glyphAt = (gs: Facts["glyphs"], k: number) => gs?.find((g) => g.n === k) ?? gs?.find((g) => k > g.n && k < g.n + [...g.chars].length);
+
 /** A ref's box in world units (artboards side by side), or null. */
 function refBox(ref: string): Box | null {
   const r = parseRef(ref);
@@ -67,7 +70,7 @@ function refBox(ref: string): Box | null {
   if (!o) return null;
   let b: Box | null = f.bounds;
   if (r.instance) b = f.instances?.[r.instance - 1]?.bounds ?? null;
-  else if (r.part === "glyph") b = f.glyphs?.[r.index! - 1]?.bounds ?? null;
+  else if (r.part === "glyph") b = glyphAt(f.glyphs, r.index!)?.bounds ?? null;
   else if (r.part === "anchor") {
     const a = f.anchors?.[r.index! - 1];
     b = a ? { x: a.at[0], y: a.at[1], w: 0, h: 0 } : null;
@@ -320,11 +323,11 @@ function drawInspector() {
   const ref = selection[0], r = parseRef(ref)!, f = state.render.facts[r.id];
   if (!f) { inspector.hidden = true; return; }
   const items: [string, string][] = [];
-  const b = r.instance ? f.instances?.[r.instance - 1]?.bounds : r.part === "glyph" ? f.glyphs?.[r.index! - 1]?.bounds : r.part ? null : f.bounds;
+  const b = r.instance ? f.instances?.[r.instance - 1]?.bounds : r.part === "glyph" ? glyphAt(f.glyphs, r.index!)?.bounds : r.part ? null : f.bounds;
   items.push(["type", r.part ?? (r.instance ? "repeat instance" : f.type)]);
   if (r.part === "glyph") {
-    const g = f.glyphs?.[r.index! - 1];
-    if (g) items.push(["glyph", `“${g.chars}” · ${r.index} of ${f.glyphs!.length}`], ["font", f.text?.font ?? ""]);
+    const g = glyphAt(f.glyphs, r.index!);
+    if (g) items.push(["glyph", `“${g.chars}” · ${g.n}${[...g.chars].length > 1 ? `–${g.n + [...g.chars].length - 1}` : ""}`], ["font", f.text?.font ?? ""]);
   }
   if (r.part === "anchor") {
     const a = f.anchors?.[r.index! - 1];

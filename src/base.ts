@@ -7,6 +7,8 @@ export interface FontSpec {
   family: string;
   weight?: number;
   style?: "normal" | "italic";
+  /** Variable font axes by tag ({wght: 650, wdth: 90, opsz: 32}); setting any uses the family's variable font. */
+  axes?: Record<string, number>;
 }
 
 export interface Gradient {
@@ -93,9 +95,16 @@ export function validateFont(f: unknown, path: string, label: string, fonts: Rec
   }
   const s = f as FontSpec;
   if (!s || typeof s !== "object" || typeof s.family !== "string" || !/^[A-Za-z0-9 ._-]{1,64}$/.test(s.family)) {
-    add(path, "bad_param", `${label}: font must be a fonts name or {family, weight?, style?}`);
+    add(path, "bad_param", `${label}: font must be a fonts name or {family, weight?, style?, axes?}`);
     return;
   }
-  if (s.weight != null && (!Number.isInteger(s.weight) || s.weight < 100 || s.weight > 900 || s.weight % 100)) add(`${path}.weight`, "bad_param", `${label}: weight must be 100, 200, … 900`);
+  if (s.axes != null) {
+    if (typeof s.axes !== "object" || Array.isArray(s.axes)) add(`${path}.axes`, "bad_param", `${label}: axes must be {tag: value}, e.g. {"wght": 650, "opsz": 32}`);
+    else for (const [tag, v] of Object.entries(s.axes)) {
+      if (!/^[A-Za-z0-9]{4}$/.test(tag)) add(`${path}.axes.${tag}`, "bad_param", `${label}: axis tags are 4 letters (wght, wdth, opsz, slnt, ital or a custom one like GRAD), got "${tag}"`);
+      else if (!isNum(v)) add(`${path}.axes.${tag}`, "bad_param", `${label}: axis ${tag} must be a number`);
+    }
+    if (s.weight != null && (!isNum(s.weight) || s.weight < 1 || s.weight > 1000)) add(`${path}.weight`, "bad_param", `${label}: weight must be 1–1000 on a variable font`);
+  } else if (s.weight != null && (!Number.isInteger(s.weight) || s.weight < 100 || s.weight > 900 || s.weight % 100)) add(`${path}.weight`, "bad_param", `${label}: weight must be 100, 200, … 900 (or any 1–1000 with axes, on a variable font)`);
   if (s.style != null && s.style !== "normal" && s.style !== "italic") add(`${path}.style`, "bad_param", `${label}: style must be normal or italic`);
 }

@@ -41,7 +41,7 @@ const kindDocs = (compound: boolean) =>
 
 /** The document format in brief, for the MCP CONTRACT and create_doc. */
 export function schemaDoc(): string {
-  return `Doc: {"units":"px","swatches"?:{name:color},"fonts"?:{name:{family,weight?,style?}},"artboards":[{"id","name"?,"size":[w,h],"background"?,"layers":[…]}]}. Ids: lowercase slugs, unique across the doc (artboards and layers share one namespace).
+  return `Doc: {"units":"px","swatches"?:{name:color},"fonts"?:{name:{family,weight?,style?,axes?}},"artboards":[{"id","name"?,"size":[w,h],"background"?,"layers":[…]}]}. Ids: lowercase slugs, unique across the doc (artboards and layers share one namespace).
 Coordinates: px, origin at the artboard's top-left, y down. Layers paint in order: first is at the back.
 Shapes:
 ${kindDocs(false)}
@@ -49,7 +49,7 @@ Compound layers take earlier layers of the same artboard, which then draw only t
 ${kindDocs(true)}
 Style on any layer: fill (color | swatch | {linear:{angle?, stops:[[color, 0–1],…]}} | {radial:{center?:[fx,fy] (0–1 of the bbox), radius? (0–1), stops}} | null), stroke {color, width?, cap?, join?, dash?}, opacity, blend (CSS mix-blend-mode), shadow {x?, y?, blur?, color?}, blur, hidden. Default fill is black for shapes and text, none for lines and paths with a stroke.
 Transform on any layer: scale (n | [sx,sy]), rotate (degrees, clockwise), move [dx,dy], applied in that order about the center of the layer's own bounds. On a group or repeat it moves everything inside.
-Refs: artboard | layer | layer:n (repeat instance) | layer.anchor:k (k-th anchor point of a shape or path) | text.glyph:k (k-th glyph, whitespace skipped).`;
+Refs: artboard | layer | layer:n (repeat instance) | layer.anchor:k (k-th anchor point of a shape or path) | text.glyph:k (the glyph starting at the k-th visible character; whitespace skipped).`;
 }
 
 // ---------- refs ----------
