@@ -55,7 +55,8 @@ export function resolveFont(doc: VectorDoc, f: string | FontSpec): ResolvedFont 
 /** Every font the doc's text layers need, once each. */
 export function fontsNeeded(doc: VectorDoc): ResolvedFont[] {
   const out = new Map<string, ResolvedFont>();
-  for (const ab of doc.artboards ?? []) for (const l of ab.layers ?? []) {
+  const lists = [...(doc.artboards ?? []).map((ab) => ab.layers), ...Object.values(doc.symbols ?? {}).map((s) => s?.layers)];
+  for (const layers of lists) for (const l of layers ?? []) {
     if (l?.type !== "text") continue;
     const r = resolveFont(doc, l.font);
     out.set(fontKey(r), r);

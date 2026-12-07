@@ -10,6 +10,8 @@ import { type BooleanLayer, booleanKind } from "./boolean.ts";
 import { type OffsetLayer, offsetKind } from "./offset.ts";
 import { type OutlineLayer, outlineKind } from "./outline.ts";
 import { type SimplifyLayer, simplifyKind } from "./simplify.ts";
+import { type UseLayer, useKind } from "./use.ts";
+import { type ImageLayer, imageKind } from "./image.ts";
 
 export type Layer =
   | RectLayer
@@ -24,7 +26,9 @@ export type Layer =
   | BooleanLayer
   | OffsetLayer
   | OutlineLayer
-  | SimplifyLayer;
+  | SimplifyLayer
+  | UseLayer
+  | ImageLayer;
 export type LayerType = Layer["type"];
 
 type Registry = { [T in LayerType]: LayerKind<Extract<Layer, { type: T }>> };
@@ -43,6 +47,8 @@ export const KINDS: Registry = {
   offset: offsetKind,
   outline: outlineKind,
   simplify: simplifyKind,
+  use: useKind,
+  image: imageKind,
 };
 
 export const LAYER_TYPES = Object.keys(KINDS) as LayerType[];

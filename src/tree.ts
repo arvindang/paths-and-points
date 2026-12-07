@@ -1,13 +1,13 @@
 // Pure doc operations: canonical JSON, lookup, diff, scoped edits (applyOps), did-you-mean.
 // Runs in the Durable Object and the Worker: no DOM, no node, no WASM.
 
-import { type Artboard, type Issue, type Layer, type VectorDoc, ID_RE, childrenOf, instanceCount, parseRef, validate } from "./schema.ts";
+import { type Artboard, type Issue, type Layer, type SymbolDef, type VectorDoc, ID_RE, childrenOf, instanceCount, parseRef, refTop, validate } from "./schema.ts";
 import { LAYER_TYPES, KINDS, kindOf } from "./layers/index.ts";
 
 // ---------- canonical JSON ----------
 
 const KEY_ORDER = [...new Set([
-  "units", "swatches", "fonts", "artboards", "id", "name", "type", "hidden",
+  "units", "swatches", "fonts", "symbols", "artboards", "id", "name", "type", "hidden",
   ...LAYER_TYPES.flatMap((t) => KINDS[t].keys),
   "fill", "stroke", "color", "width", "cap", "join", "dash", "opacity", "blend", "shadow", "blur",
   "scale", "rotate", "move", "note", "background", "layers",
@@ -43,6 +43,40 @@ export function findLayer(doc: VectorDoc, id: string): LayerLocation | undefined
     if (i >= 0) return { layer: abs[ai].layers[i], artboard: abs[ai], artboardIndex: ai, index: i };
   }
   return undefined;
+}
+
+/** A layer by ref id, following <use>/<id> paths into placed symbols. `symbol` is the symbol it lives in (for inner layers). */
+export function layerAt(doc: VectorDoc, id: string): { layer: Layer; artboard: string; symbol?: string; use?: string } | undefined {
+  const [top, ...rest] = id.split("/");
+  const loc = findLayer(doc, top);
+  if (!loc) return undefined;
+  let layer: Layer = loc.layer, symbol: string | undefined, use: string | undefined;
+  for (const seg of rest) {
+    if (layer.type !== "use") return undefined;
+    const sym: SymbolDef | undefined = doc.symbols?.[layer.symbol];
+    const inner = sym?.layers.find((l) => l.id === seg);
+    if (!inner) return undefined;
+    symbol = layer.symbol;
+    use = use ? `${use}/${layer.id}` : layer.id;
+    layer = inner;
+  }
+  return { layer, artboard: loc.artboard.id, ...(symbol ? { symbol, use } : {}) };
+}
+
+/** Use layers (doc-level ids) that place `name`, directly or through other symbols. */
+export function usesOf(doc: VectorDoc, names: Set<string>): string[] {
+  const all = new Set(names);
+  // symbols placing a changed symbol change too
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [n, sym] of Object.entries(doc.symbols ?? {})) {
+      if (!all.has(n) && (sym?.layers ?? []).some((l) => l?.type === "use" && all.has(l.symbol))) {
+        all.add(n);
+        grew = true;
+      }
+    }
+  }
+  return (doc.artboards ?? []).flatMap((a) => (a.layers ?? []).filter((l) => l?.type === "use" && all.has(l.symbol)).map((l) => l.id));
 }
 
 export const findArtboard = (doc: VectorDoc, id: string) => (doc.artboards ?? []).find((a) => a.id === id);
@@ -84,6 +118,13 @@ export function diff(prev: VectorDoc, next: VectorDoc): TreeDiff {
   // swatches and fonts affect every layer that uses them: report as changed under the doc
   if (canonical(prev.swatches ?? {}) !== canonical(next.swatches ?? {})) out.changed.push("swatches");
   if (canonical(prev.fonts ?? {}) !== canonical(next.fonts ?? {})) out.changed.push("fonts");
+  // a symbol's change is reported as symbols.<name>, plus every use that draws it
+  const ps = prev.symbols ?? {}, ns = next.symbols ?? {};
+  const touched = new Set([...Object.keys(ps), ...Object.keys(ns)].filter((n) => canonical(ps[n] ?? null) !== canonical(ns[n] ?? null)));
+  if (touched.size) {
+    for (const id of usesOf(next, touched)) if (!out.changed.includes(id) && !out.added.includes(id)) out.changed.push(id);
+    for (const n of touched) out.changed.push(`symbols.${n}`);
+  }
   return out;
 }
 
@@ -92,10 +133,17 @@ export function diff(prev: VectorDoc, next: VectorDoc): TreeDiff {
 /** Why `ref` doesn't point at anything in `doc` (null when it may: anchor and glyph numbers are checked against geometry). */
 export function refProblem(doc: VectorDoc, ref: string): string | null {
   const r = parseRef(ref);
-  if (!r) return `"${ref}" is not a ref (expected layer, layer:n, layer.anchor:k or text.glyph:k)`;
+  if (!r) return `"${ref}" is not a ref (expected layer, layer:n, layer.anchor:k, text.glyph:k or use/id)`;
   if (findArtboard(doc, r.id)) return r.instance || r.part ? `"${r.id}" is an artboard; it has no instances, anchors or glyphs` : null;
-  const loc = findLayer(doc, r.id);
-  if (!loc) return `no artboard or layer "${r.id}"`;
+  const loc = layerAt(doc, r.id);
+  if (!loc) {
+    if (r.id.includes("/")) {
+      const top = findLayer(doc, refTop(r.id))?.layer;
+      if (!top) return `no artboard or layer "${refTop(r.id)}"`;
+      return `"${r.id}" isn't a layer inside a placed symbol: ${top.type === "use" ? `the path names a layer its symbol doesn't have` : `"${top.id}" is a ${top.type}, not a use`}`;
+    }
+    return `no artboard or layer "${r.id}"`;
+  }
   const l = loc.layer;
   const kind = kindOf(l);
   if (r.instance) {
@@ -121,7 +169,8 @@ export type EditOp =
   | ({ op: "move"; id: string; to?: "front" | "back" } & Where)
   | { op: "add_artboard"; artboard: Artboard }
   | { op: "remove"; id: string }
-  | { op: "rename"; id: string; to: string };
+  | { op: "rename"; id: string; to: string }
+  | { op: "symbol"; name: string; symbol?: SymbolDef | null; to?: string };
 
 export type ApplyResult =
   | { ok: true; doc: VectorDoc; changed: string[]; renames: Record<string, string>; removed: string[] }
@@ -140,7 +189,7 @@ function mergePatch(target: unknown, patch: unknown): unknown {
 }
 
 function opLabel(op: EditOp, i: number): string {
-  const id = "id" in op ? op.id : op.op === "add" ? op.layer?.id : op.op === "add_artboard" ? op.artboard?.id : undefined;
+  const id = "id" in op ? op.id : op.op === "add" ? op.layer?.id : op.op === "add_artboard" ? op.artboard?.id : op.op === "symbol" ? op.name : undefined;
   return `op ${i} (${op?.op ?? "?"}${id ? ` "${id}"` : ""})`;
 }
 
@@ -270,8 +319,33 @@ export function applyOps(doc: VectorDoc, ops: EditOp[]): ApplyResult {
         touched.set(op.to, i);
         return;
       }
+      case "symbol": {
+        const syms = (next.symbols ??= {});
+        if (typeof op.name !== "string") return fail(i, "name is the symbol's name");
+        if (op.symbol === undefined && op.to == null) return fail(i, 'pass symbol ({size?, layers}; null deletes it) and/or to (a new name)');
+        let name = op.name;
+        if (op.to != null) {
+          if (!(name in syms)) return fail(i, `no symbol "${name}" to rename (symbols: ${Object.keys(syms).join(", ") || "none"})`);
+          if (typeof op.to !== "string" || !ID_RE.test(op.to)) return fail(i, `to ${JSON.stringify(op.to)} must be a lowercase slug`);
+          if (op.to in syms) return fail(i, `symbol "${op.to}" already exists`);
+          syms[op.to] = syms[name];
+          delete syms[name];
+          const lists = [...next.artboards.map((a) => a.layers ?? []), ...Object.values(syms).map((s) => s?.layers ?? [])];
+          for (const layers of lists) for (const l of layers) if (l?.type === "use" && l.symbol === name) { l.symbol = op.to; touched.set(l.id, i); }
+          name = op.to;
+        }
+        if (op.symbol === null) {
+          if (!(name in syms)) return fail(i, `no symbol "${name}" to delete`);
+          delete syms[name];
+        } else if (op.symbol !== undefined) {
+          if (!op.symbol || typeof op.symbol !== "object" || !Array.isArray(op.symbol.layers)) return fail(i, "symbol must be {size?: [w, h], layers: [...]} (or null to delete it)");
+          syms[name] = op.symbol;
+        }
+        if (!Object.keys(syms).length) delete next.symbols;
+        return;
+      }
       default:
-        return fail(i, `unknown op ${JSON.stringify((op as { op?: unknown })?.op)} (expected update, replace, add, move, add_artboard, remove, rename)`);
+        return fail(i, `unknown op ${JSON.stringify((op as { op?: unknown })?.op)} (expected update, replace, add, move, add_artboard, remove, rename, symbol)`);
     }
   });
   if (issues.length) return { ok: false, issues };

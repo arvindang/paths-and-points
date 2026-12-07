@@ -1,16 +1,16 @@
 // The doc as SVG, plus measured facts for every ref. Pure and synchronous once fonts are loaded,
 // so the Worker (MCP, the viewer's API) and any future client build the same thing.
 
-import type { Artboard, Gradient, Layer, Paint, Stroke, Vec2, VectorDoc } from "./schema.ts";
-import { childrenOf } from "./schema.ts";
-import { type Anchor, type Box, type Matrix, IDENTITY, about, anchors, area, bounds, center, mul, rotateM, scaleM, toD, translate } from "./geometry.ts";
+import type { Artboard, AssetSet, Gradient, Layer, Paint, Stroke, Vec2, VectorDoc } from "./schema.ts";
+import { SYMBOL_DEPTH, childrenOf } from "./schema.ts";
+import { type Anchor, type Box, type Matrix, IDENTITY, about, anchors, area, bounds, center, isIdentity, mul, rotateM, scaleM, toD, translate } from "./geometry.ts";
 import type { FontSet } from "./text.ts";
 import { kindOf } from "./layers/index.ts";
-import { type Node, mapNode, nodeBox } from "./layers/kind.ts";
+import { type BuildCtx, type Node, mapNode, nodeBox } from "./layers/kind.ts";
 
 // ---------- the built tree ----------
 
-/** The layer's own scale → rotate → move, about the center of what it draws. */
+/** The layer's own scale → rotate → move, about the center of what it draws (or its frame). */
 function ownMatrix(l: Layer, box: Box | null): Matrix {
   if (l.scale == null && !l.rotate && !l.move) return IDENTITY;
   const c: Vec2 = box ? center(box) : [0, 0];
@@ -18,6 +18,64 @@ function ownMatrix(l: Layer, box: Box | null): Matrix {
   let m = about(mul(rotateM(l.rotate ?? 0), scaleM(sx, sy)), c);
   if (l.move) m = mul(translate(l.move[0], l.move[1]), m);
   return m;
+}
+
+/** Builds a layer list in order (compound layers take earlier ones). Ids get `prefix` (a placed symbol's "<use>/"). */
+function buildList(base: Omit<BuildCtx, "built" | "buildLayers">, layers: Layer[], prefix: string): { built: Map<string, Node>; consumed: Map<string, string>; top: Node[] } {
+  const built = new Map<string, Node>();
+  const consumed = new Map<string, string>();
+  const ctx: BuildCtx = {
+    ...base,
+    built,
+    buildLayers: (inner, p) => {
+      if (p.split("/").length > SYMBOL_DEPTH + 1) {
+        base.warn(`${p.slice(0, -1)}: symbols nest too deep; not drawn`);
+        return [];
+      }
+      return buildList(base, inner, p).top;
+    },
+  };
+  for (const raw of layers) {
+    const l = prefix ? withPrefix(raw, prefix) : raw;
+    let node = kindOf(l).build(l, ctx);
+    node = mapNode({ ...node, frame: undefined }, ownMatrix(l, node.frame ?? nodeBox({ ...node, layer: { ...l, hidden: false } as Layer })));
+    for (const k of childrenOf(l)) consumed.set(k, l.id);
+    built.set(l.id, node);
+  }
+  const top = layers.map((x) => prefix + x.id).filter((id) => !consumed.has(id)).map((id) => built.get(id)!);
+  return { built, consumed, top };
+}
+
+/** A symbol's layer as placed: its id and the ids it draws through it, prefixed. */
+function withPrefix(l: Layer, prefix: string): Layer {
+  const out = { ...l, id: prefix + l.id } as Layer;
+  const kind = kindOf(out);
+  for (const k of childrenOf(l)) kind.rename?.(out, k, prefix + k);
+  return out;
+}
+
+/** Each artboard's top-level nodes, in artboard coordinates (for render and PDF export). */
+export function buildArtboard(doc: VectorDoc, fonts: FontSet, assets: AssetSet, ab: Artboard, warn: (m: string) => void) {
+  return buildList({ doc, fonts, assets, artboard: ab, warn }, ab.layers, "");
+}
+
+/** What fills a node's layer: its fill, or its kind's default. */
+export function fillOf(l: Layer): Paint | null {
+  const kind = kindOf(l);
+  return l.fill === undefined ? (kind.defaultFill ? kind.defaultFill(l) : "#000") : l.fill;
+}
+
+/** Where a gradient runs, in user space, for a paint box (SVG and PDF draw it the same way). */
+export function gradientGeom(g: Gradient, box: Box | null): { linear: [number, number, number, number] } | { radial: [number, number, number] } {
+  const b = box ?? { x: 0, y: 0, w: 1, h: 1 };
+  if (g.linear) {
+    const a = ((g.linear.angle ?? 0) * Math.PI) / 180, dx = Math.cos(a), dy = Math.sin(a);
+    const half = (Math.abs(b.w * dx) + Math.abs(b.h * dy)) / 2;
+    const [cx, cy] = center(b);
+    return { linear: [cx - dx * half, cy - dy * half, cx + dx * half, cy + dy * half] };
+  }
+  const r = g.radial!, [fx, fy] = r.center ?? [0.5, 0.5];
+  return { radial: [b.x + fx * b.w, b.y + fy * b.h, (r.radius ?? 0.5) * Math.max(b.w, b.h)] };
 }
 
 // ---------- facts ----------
@@ -38,6 +96,9 @@ export interface LayerFacts {
   /** baseline is null for type on a path; the rest (overflow, axes, features, box, path) comes from src/text.ts. */
   text?: { font: string; lines: { text: string; width: number; baseline: number }[]; ascent: number; descent: number; missing?: string[]; error?: string; [more: string]: unknown };
   glyphs?: { n: number; chars: string; line: number; bounds: Box | null }[];
+  /** A use: the symbol it places. */
+  symbol?: string;
+  image?: { src: string; fit: string; missing?: boolean };
 }
 
 export interface Rendered {
@@ -73,22 +134,16 @@ class Svg {
   paint(p: Paint, box: Box | null): string {
     if (typeof p === "string") return this.color(p);
     const g = p as Gradient;
-    const b = box ?? { x: 0, y: 0, w: 1, h: 1 };
     const spec = (g.linear ?? g.radial)!;
     const stops = spec.stops.map(([c, o]) => `<stop offset="${num(o)}" stop-color="${this.color(c)}"/>`).join("");
     const id = this.id("g");
-    if (g.linear) {
-      const a = ((g.linear.angle ?? 0) * Math.PI) / 180, dx = Math.cos(a), dy = Math.sin(a);
-      const half = (Math.abs(b.w * dx) + Math.abs(b.h * dy)) / 2;
-      const [cx, cy] = center(b);
-      this.defs.push(
-        `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${num(cx - dx * half)}" y1="${num(cy - dy * half)}" x2="${num(cx + dx * half)}" y2="${num(cy + dy * half)}">${stops}</linearGradient>`,
-      );
+    const geo = gradientGeom(g, box);
+    if ("linear" in geo) {
+      const [x1, y1, x2, y2] = geo.linear;
+      this.defs.push(`<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${num(x1)}" y1="${num(y1)}" x2="${num(x2)}" y2="${num(y2)}">${stops}</linearGradient>`);
     } else {
-      const r = g.radial!, [fx, fy] = r.center ?? [0.5, 0.5];
-      this.defs.push(
-        `<radialGradient id="${id}" gradientUnits="userSpaceOnUse" cx="${num(b.x + fx * b.w)}" cy="${num(b.y + fy * b.h)}" r="${num((r.radius ?? 0.5) * Math.max(b.w, b.h))}">${stops}</radialGradient>`,
-      );
+      const [cx, cy, r] = geo.radial;
+      this.defs.push(`<radialGradient id="${id}" gradientUnits="userSpaceOnUse" cx="${num(cx)}" cy="${num(cy)}" r="${num(r)}">${stops}</radialGradient>`);
     }
     return `url(#${id})`;
   }
@@ -97,9 +152,7 @@ class Svg {
 function paintAttrs(svg: Svg, n: Node, box: Box | null): string {
   const l = n.layer;
   const a: string[] = [];
-  const kind = kindOf(l);
-  const defaultFill = kind.defaultFill ? kind.defaultFill(l) : "#000";
-  const fill = l.fill === undefined ? defaultFill : l.fill;
+  const fill = fillOf(l);
   a.push(`fill="${fill == null ? "none" : svg.paint(fill, box)}"`);
   if (n.fillRule === "evenodd") a.push(`fill-rule="evenodd"`);
   const s = l.stroke as Stroke | null | undefined;
@@ -144,6 +197,7 @@ function emit(svg: Svg, n: Node): string {
       .join("");
     return `<g ${ref} ${paintAttrs(svg, n, box)}${fx ? " " + fx : ""}>${glyphs}</g>`;
   }
+  if (n.image) return emitImage(svg, n, ref, fx);
   let clip = "";
   if (n.clip?.geometry) {
     const id = svg.id("c");
@@ -154,23 +208,36 @@ function emit(svg: Svg, n: Node): string {
   return `<g ${ref}${clip}${fx ? " " + fx : ""}>${inner}</g>`;
 }
 
+const mnum = (v: number) => String(Math.round(v * 1e6) / 1e6);
+const rectAttrs = (b: Box) => `x="${num(b.x)}" y="${num(b.y)}" width="${num(b.w)}" height="${num(b.h)}"`;
+
+/** An image as <image href="asset:<src>">; the Worker swaps the href for a URL (viewer) or a data URI (exports). */
+function emitImage(svg: Svg, n: Node, ref: string, fx: string): string {
+  const im = n.image!;
+  const t = isIdentity(im.m) ? "" : ` transform="matrix(${im.m.map(mnum).join(" ")})"`;
+  const head = `<g ${ref}${t}${fx ? " " + fx : ""}>`;
+  if (!im.place) {
+    const f = im.frame;
+    return `${head}<rect ${rectAttrs(f)} fill="#e4e4e4"/><path d="M${num(f.x)} ${num(f.y)}L${num(f.x + f.w)} ${num(f.y + f.h)}M${num(f.x + f.w)} ${num(f.y)}L${num(f.x)} ${num(f.y + f.h)}" stroke="#a0a0a0" fill="none"/></g>`;
+  }
+  const p = im.place, c = im.clip;
+  const img = `<image href="asset:${im.src}" ${rectAttrs(p)} preserveAspectRatio="none"/>`;
+  const exact = Math.abs(p.x - c.x) < 1e-6 && Math.abs(p.y - c.y) < 1e-6 && Math.abs(p.w - c.w) < 1e-6 && Math.abs(p.h - c.h) < 1e-6;
+  if (exact) return `${head}${img}</g>`;
+  const id = svg.id("c");
+  svg.defs.push(`<clipPath id="${id}"><rect ${rectAttrs(c)}/></clipPath>`);
+  return `${head}<g clip-path="url(#${id})">${img}</g></g>`;
+}
+
 // ---------- render ----------
 
-export function render(doc: VectorDoc, fonts: FontSet): Rendered {
+export function render(doc: VectorDoc, fonts: FontSet, assets: AssetSet = new Map()): Rendered {
   const facts: Record<string, LayerFacts> = {};
   const warnings: string[] = [];
   const artboards: Rendered["artboards"] = [];
 
   doc.artboards.forEach((ab: Artboard, ai) => {
-    const built = new Map<string, Node>();
-    const consumed = new Map<string, string>();
-    const ctx = { doc, fonts, artboard: ab, built, warn: (m: string) => warnings.push(m) };
-    for (const l of ab.layers) {
-      let node = kindOf(l).build(l, ctx);
-      node = mapNode(node, ownMatrix(l, nodeBox({ ...node, layer: { ...l, hidden: false } as Layer })));
-      for (const k of childrenOf(l)) consumed.set(k, l.id);
-      built.set(l.id, node);
-    }
+    const { top } = buildArtboard(doc, fonts, assets, ab, (m: string) => warnings.push(m));
 
     // facts, walking from the top-level layers down so nested layers report where they're drawn
     const record = (n: Node, parent?: string) => {
@@ -198,6 +265,8 @@ export function render(doc: VectorDoc, fonts: FontSet): Rendered {
       }
       const kind = kindOf(l);
       if (kind.children && childrenOf(l).length) f.contains = childrenOf(l);
+      else if (n.children && !kind.instances) f.contains = n.children.map((c) => c.layer.id);
+      if (kind.facts) Object.assign(f, kind.facts(l, n));
       if (kind.instances) f.instances = (n.children ?? []).map((c, i) => ({ n: i + 1, bounds: roundBox(nodeBox(c)) }));
       facts[l.id] = f;
       if (kind.instances) {
@@ -209,7 +278,6 @@ export function render(doc: VectorDoc, fonts: FontSet): Rendered {
         if (n.clip) record(n.clip, l.id);
       }
     };
-    const top = ab.layers.filter((l) => !consumed.has(l.id)).map((l) => built.get(l.id)!);
     for (const n of top) record(n);
 
     const svg = new Svg(doc, `a${ai}`);

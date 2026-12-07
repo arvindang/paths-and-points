@@ -4,14 +4,14 @@ import type { Env } from "./index.ts";
  * Product analytics in Workers Analytics Engine (dataset paths_and_points_events).
  * Every event uses the same columns so one query shape fits all of them:
  *
- *   blob1 event    "tool" | "connect" | "create"
+ *   blob1 event    "tool" | "connect" | "create" | "upload"
  *   blob2 name     tool name · MCP client name · "web"
  *   blob3 doc      hashed doc id ("" when there is none)
  *   blob4 actor    MCP client (User-Agent product)
  *   blob5 detail   tool outcome/variant
  *   blob6 country
  *   double1 ms     tool latency
- *   double2        doc bytes written · refs resolved · PNG bytes
+ *   double2        doc bytes written · refs resolved · PNG bytes · image bytes
  *   double3        warnings (render warnings, unknown refs)
  *   index1         hashed doc id, so sampling (if it ever kicks in) is per doc
  *
@@ -19,7 +19,7 @@ import type { Env } from "./index.ts";
  * written. Docs, layer ids, refs and text are never recorded: they can say what someone is making.
  */
 export interface AnalyticsEvent {
-  event: "tool" | "connect" | "create";
+  event: "tool" | "connect" | "create" | "upload";
   name: string;
   docId?: string;
   actor?: string;
