@@ -43,7 +43,11 @@
 <div class="menu" id="exportMenu" hidden>
   <a id="exportSvg" download>SVG</a>
   <a id="exportPng" download>PNG @2x</a>
+  <a id="exportPdf" download>PDF</a>
+  <a id="exportPdfAll" download>All artboards.pdf</a>
+  <small class="menu-note">PDF is vector; blur and shadows are left out.</small>
 </div>
+<input type="file" id="imageFile" accept="image/png,image/jpeg" hidden>
 
 <div class="toast" id="toast" role="status" hidden></div>
 
@@ -53,6 +57,7 @@
   <span><kbd>Shift</kbd> add</span>
   <span><kbd>Esc</kbd> clear</span>
   <span><kbd>H</kbd> hide in view</span>
+  <span><kbd>I</kbd> or drop: add image</span>
   <span><kbd>Space</kbd>+drag pan</span>
   <span><kbd>⌘</kbd>+scroll zoom</span>
   <span><kbd>+</kbd><kbd>−</kbd> zoom</span>

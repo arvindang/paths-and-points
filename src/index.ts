@@ -2,7 +2,7 @@ import { VectorDocFile } from "./doc-file.ts";
 import { handleMcp } from "./mcp.ts";
 import { newDocId } from "./ids.ts";
 import { countryOf, track } from "./analytics.ts";
-import { rasterize, renderFor } from "./built.ts";
+import { bindMedia, embedAssets, getImage, linkAssets, pdfFor, rasterize, renderFor, storeImage } from "./built.ts";
 import type { VectorDoc } from "./schema.ts";
 
 export { VectorDocFile };
@@ -11,6 +11,8 @@ export interface Env {
   DOCS: DurableObjectNamespace<VectorDocFile>;
   ASSETS: Fetcher;
   EVENTS?: AnalyticsEngineDataset;
+  /** Uploaded images, keyed <doc>/<asset id>. */
+  MEDIA?: R2Bucket;
 }
 
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
@@ -19,6 +21,7 @@ const json = (data: unknown, status = 200) => new Response(JSON.stringify(data),
 const errorStatus = (message: string) =>
   /version conflict|being edited by another session/i.test(message) ? 409
   : /too large/i.test(message) ? 413
+  : /aren't configured/i.test(message) ? 501
   : /not found/i.test(message) ? 404
   : 400;
 
@@ -30,6 +33,7 @@ const VIEWER_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'uns
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    bindMedia(env.MEDIA);
     const res = await route(request, env, ctx);
     const path = new URL(request.url).pathname;
     if (res.status === 101 || !(path.startsWith("/d/") || path.startsWith("/api/"))) return res;
@@ -76,7 +80,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       if (!(await s.exists())) return json({ error: "not_found" }, 404);
       const state = await s.getState();
       const r = await renderFor(m[1], state.version, state.doc as VectorDoc);
-      return json({ ...state, render: r });
+      return json({ ...state, render: { ...r, artboards: r.artboards.map((a) => ({ ...a, svg: linkAssets(a.svg, m![1]) })) } });
     }
 
     m = path.match(/^\/api\/docs\/([a-z0-9]+)\/ws$/);
@@ -86,8 +90,43 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       return s.fetch(request);
     }
 
-    // export: an artboard as SVG or PNG
-    m = path.match(/^\/api\/docs\/([a-z0-9]+)\/artboards\/([a-z][a-z0-9-]*)\.(svg|png)$/);
+    // images: upload (raw bytes; PNG or JPEG) and serve, by content id
+    m = path.match(/^\/api\/docs\/([a-z0-9]+)\/assets(?:\/([0-9a-f]{24}))?$/);
+    if (m) {
+      const [, docId, src] = m;
+      if (!src && request.method === "POST") {
+        if (!(await stub(docId).exists())) return json({ error: "not_found" }, 404);
+        const len = Number(request.headers.get("Content-Length") ?? 0);
+        if (len > 8 * 1048576) return json({ error: "Image too large (limit 8 MB)" }, 413);
+        const up = await storeImage(docId, new Uint8Array(await request.arrayBuffer()));
+        ctx.waitUntil(track(env, { event: "upload", name: "web", docId, country: countryOf(request), size: up.bytes }));
+        return json({ ...up, layer: { type: "image", at: [0, 0], size: [up.width, up.height], src: up.src } }, up.existed ? 200 : 201);
+      }
+      if (src && request.method === "GET") {
+        const obj = await getImage(docId, src);
+        if (!obj) return json({ error: "Image not found" }, 404);
+        return new Response(obj.body, {
+          headers: { "Content-Type": obj.httpMetadata?.contentType ?? "application/octet-stream", "Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'" },
+        });
+      }
+      return json({ error: "Use POST /api/docs/<doc>/assets with the image bytes, or GET /api/docs/<doc>/assets/<src>" }, 405);
+    }
+
+    // export: every artboard as one PDF, a page each
+    m = path.match(/^\/api\/docs\/([a-z0-9]+)\/artboards\.pdf$/);
+    if (m) {
+      const docId = m[1];
+      const s = stub(docId);
+      if (!(await s.exists())) return json({ error: "not_found" }, 404);
+      const v = url.searchParams.get("v");
+      const t = (await s.getDoc(v && /^\d+$/.test(v) ? Number(v) : undefined)) as unknown as { version: number; doc: VectorDoc };
+      if (!t.doc.artboards.length) return json({ error: "This doc has no artboards yet" }, 404);
+      const { pdf } = await pdfFor(docId, t.doc, undefined, (await s.getState()).name);
+      return new Response(pdf, { headers: { "Content-Type": "application/pdf", "Content-Disposition": `${url.searchParams.has("download") ? "attachment" : "inline"}; filename="artboards-v${t.version}.pdf"`, "Cache-Control": "private, max-age=60" } });
+    }
+
+    // export: an artboard as SVG, PNG or PDF
+    m = path.match(/^\/api\/docs\/([a-z0-9]+)\/artboards\/([a-z][a-z0-9-]*)\.(svg|png|pdf)$/);
     if (m) {
       const [, docId, abId, ext] = m;
       const s = stub(docId);
@@ -99,10 +138,15 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       if (!ab) return json({ error: `Artboard "${abId}" not found` }, 404);
       const name = `${abId}-v${t.version}.${ext}`;
       const headers = { "Content-Disposition": `${url.searchParams.has("download") ? "attachment" : "inline"}; filename="${name}"`, "Cache-Control": "private, max-age=60" };
-      if (ext === "svg") return new Response(ab.svg, { headers: { ...headers, "Content-Type": "image/svg+xml", "Content-Security-Policy": "script-src 'none'" } });
+      if (ext === "pdf") {
+        const { pdf } = await pdfFor(docId, t.doc, [abId], abId);
+        return new Response(pdf, { headers: { ...headers, "Content-Type": "application/pdf" } });
+      }
+      const svgOut = await embedAssets(ab.svg, docId);
+      if (ext === "svg") return new Response(svgOut, { headers: { ...headers, "Content-Type": "image/svg+xml", "Content-Security-Policy": "script-src 'none'" } });
       const scale = Math.min(4, Math.max(0.1, Number(url.searchParams.get("scale") ?? 2) || 2));
       const longest = Math.min(8192, Math.max(ab.size[0], ab.size[1]) * scale);
-      const png = await rasterize(ab.svg, ab.size, longest);
+      const png = await rasterize(svgOut, ab.size, longest);
       return new Response(png, { headers: { ...headers, "Content-Type": "image/png" } });
     }
   } catch (e) {

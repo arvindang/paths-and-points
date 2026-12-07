@@ -15,6 +15,7 @@
     "bindings": [{ "name": "DOCS", "class_name": "VectorDocFile" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["VectorDocFile"] }],
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "paths-and-points-media" }],
   "analytics_engine_datasets": [{ "binding": "EVENTS", "dataset": "paths_and_points_events" }],
   "observability": { "enabled": true }
 }

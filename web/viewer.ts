@@ -18,6 +18,8 @@ interface Facts {
   area?: number;
   text?: { font: string; lines: { text: string; width: number; baseline: number }[] };
   glyphs?: { n: number; chars: string; line: number; bounds: Box | null }[];
+  symbol?: string;
+  image?: { src: string; fit: string; missing?: boolean };
 }
 interface Rendered { artboards: { id: string; name?: string; size: Vec2; svg: string }[]; facts: Record<string, Facts>; warnings: string[] }
 interface DocState {
@@ -52,7 +54,7 @@ let fitted = false;
 
 // ---------- refs ----------
 
-const REF_RE = /^([a-z][a-z0-9-]{0,47})(?::([1-9][0-9]{0,3}))?(?:\.(anchor|glyph):([1-9][0-9]{0,4}))?$/;
+const REF_RE = /^([a-z][a-z0-9-]{0,47}(?:\/[a-z][a-z0-9-]{0,47}){0,7})(?::([1-9][0-9]{0,3}))?(?:\.(anchor|glyph):([1-9][0-9]{0,4}))?$/;
 const parseRef = (s: string) => {
   const m = REF_RE.exec(s);
   return m ? { id: m[1], instance: m[2] ? Number(m[2]) : undefined, part: m[3] as "anchor" | "glyph" | undefined, index: m[4] ? Number(m[4]) : undefined } : null;
@@ -240,7 +242,7 @@ function drawOverlay() {
 
 // ---------- layers panel ----------
 
-const ICON: Record<string, string> = { rect: "▭", ellipse: "◯", polygon: "⬡", star: "☆", line: "╱", path: "✎", text: "T", group: "▤", repeat: "⁂" };
+const ICON: Record<string, string> = { rect: "▭", ellipse: "◯", polygon: "⬡", star: "☆", line: "╱", path: "✎", text: "T", group: "▤", repeat: "⁂", use: "◈", image: "▨" };
 
 function drawLayers() {
   if (!state) return;
@@ -263,7 +265,8 @@ function drawLayers() {
     t.title = f.type;
     const n = document.createElement("span");
     n.className = "name";
-    n.textContent = id;
+    n.textContent = id.slice(id.lastIndexOf("/") + 1); // inside a placed symbol, the row's depth already says whose it is
+    n.title = id;
     const eye = document.createElement("button");
     eye.className = "eye";
     eye.textContent = hiddenInView.has(id) ? "◌" : "●";
@@ -338,6 +341,9 @@ function drawInspector() {
   if (b) items.push(["x, y", `${fmt(b.x)}, ${fmt(b.y)}`], ["w × h", `${fmt(b.w)} × ${fmt(b.h)}`]);
   if (!r.part && f.text) items.push(["font", f.text.font], ["lines", f.text.lines.map((l) => l.text).join(" ⏎ ")]);
   if (!r.part && f.anchors) items.push(["anchors", String(f.anchors.length)]);
+  if (f.symbol && !r.part) items.push(["symbol", f.symbol]);
+  if (f.image && !r.part) items.push(["image", `${f.image.src.slice(0, 8)}… · ${f.image.missing ? "not uploaded" : f.image.fit}`]);
+  if (r.id.includes("/") && !f.symbol) items.push(["symbol layer", "edit the symbol to change every use"]);
   if (f.in) items.push(["in", f.in]);
   if (f.contains && !r.part) items.push(["contains", f.contains.join(", ")]);
   inspector.replaceChildren();
@@ -472,11 +478,11 @@ function linkFor(refs: string[]) {
 }
 
 let toastTimer = 0;
-function toast(msg: string) {
+function toast(msg: string, ms = 2200) {
   toastEl.textContent = msg;
   toastEl.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => (toastEl.hidden = true), 2200);
+  toastTimer = window.setTimeout(() => (toastEl.hidden = true), ms);
 }
 
 async function copyLink() {
@@ -506,8 +512,12 @@ function toggleExport() {
   $<HTMLAnchorElement>("exportSvg").textContent = `${ab}.svg`;
   $<HTMLAnchorElement>("exportPng").href = `${base}.png?download&scale=2&v=${state.version}`;
   $<HTMLAnchorElement>("exportPng").textContent = `${ab}.png @2x`;
+  $<HTMLAnchorElement>("exportPdf").href = `${base}.pdf?download&v=${state.version}`;
+  $<HTMLAnchorElement>("exportPdf").textContent = `${ab}.pdf`;
+  $<HTMLAnchorElement>("exportPdfAll").href = `/api/docs/${docId}/artboards.pdf?download&v=${state.version}`;
+  $<HTMLAnchorElement>("exportPdfAll").hidden = state.render.artboards.length < 2;
   const r = $("exportBtn").getBoundingClientRect();
-  menu.style.left = `${Math.min(r.left, innerWidth - 180)}px`;
+  menu.style.left = `${Math.min(r.left, innerWidth - 220)}px`;
   menu.hidden = false;
 }
 
@@ -553,6 +563,7 @@ document.addEventListener("keydown", (e) => {
     case "f": case "F": fit(selection.length ? pad(union(selection.map(refBox))!, 40) : null); break;
     case "l": case "L": toggleLayers(); break;
     case "e": case "E": toggleExport(); break;
+    case "i": case "I": $<HTMLInputElement>("imageFile").click(); break;
     case "h": case "H": if (selection.length) toggleHidden([...new Set(selection.map((s) => parseRef(s)!.id))]); break;
     case "+": case "=": zoomAt(1.25, rect.width / 2, rect.height / 2); break;
     case "-": case "_": zoomAt(0.8, rect.width / 2, rect.height / 2); break;
@@ -568,6 +579,35 @@ addEventListener("resize", () => drawOverlay());
 addEventListener("hashchange", () => {
   selection = location.hash.slice(1).split(",").map((s) => decodeURIComponent(s).trim()).filter((s) => parseRef(s));
   update();
+});
+
+// ---------- image upload ----------
+
+/** Uploads an image to the doc; the agent places it with the src (copied). */
+async function uploadImage(file: File) {
+  if (!/^image\/(png|jpeg)$/.test(file.type)) return toast("Images must be PNG or JPEG");
+  toast(`Uploading ${file.name}…`);
+  const res = await fetch(`/api/docs/${docId}/assets`, { method: "POST", headers: { "Content-Type": file.type }, body: file });
+  const out = (await res.json().catch(() => ({}))) as { src?: string; width?: number; height?: number; error?: string };
+  if (!res.ok || !out.src) return toast(out.error ?? `Upload failed (${res.status})`);
+  const note = `image src ${out.src} (${out.width}×${out.height})`;
+  toast(`Uploaded: ${note}. Ask your agent to place it.`, 8000);
+  // copying is a convenience: after a drop the page may not be allowed to write the clipboard
+  navigator.clipboard?.writeText(out.src).then(() => toast(`Uploaded: ${note}, copied. Ask your agent to place it.`, 8000), () => {});
+}
+$<HTMLInputElement>("imageFile").addEventListener("change", (e) => {
+  const input = e.target as HTMLInputElement;
+  if (input.files?.[0]) uploadImage(input.files[0]);
+  input.value = "";
+});
+stage.addEventListener("dragover", (e) => {
+  if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+});
+stage.addEventListener("drop", (e) => {
+  const file = e.dataTransfer?.files[0];
+  if (!file) return;
+  e.preventDefault();
+  uploadImage(file);
 });
 
 // ---------- working banner ----------

@@ -6,6 +6,8 @@ import { type PathLayer, pathKind } from "./path.ts";
 import { type TextLayer, textKind } from "./text.ts";
 import { type GroupLayer, groupKind } from "./group.ts";
 import { type RepeatLayer, repeatKind } from "./repeat.ts";
+import { type UseLayer, useKind } from "./use.ts";
+import { type ImageLayer, imageKind } from "./image.ts";
 
 export type Layer =
   | RectLayer
@@ -16,7 +18,9 @@ export type Layer =
   | PathLayer
   | TextLayer
   | GroupLayer
-  | RepeatLayer;
+  | RepeatLayer
+  | UseLayer
+  | ImageLayer;
 export type LayerType = Layer["type"];
 
 type Registry = { [T in LayerType]: LayerKind<Extract<Layer, { type: T }>> };
@@ -31,6 +35,8 @@ export const KINDS: Registry = {
   text: textKind,
   group: groupKind,
   repeat: repeatKind,
+  use: useKind,
+  image: imageKind,
 };
 
 export const LAYER_TYPES = Object.keys(KINDS) as LayerType[];

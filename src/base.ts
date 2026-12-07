@@ -99,3 +99,9 @@ export function validateFont(f: unknown, path: string, label: string, fonts: Rec
   if (s.weight != null && (!Number.isInteger(s.weight) || s.weight < 100 || s.weight > 900 || s.weight % 100)) add(`${path}.weight`, "bad_param", `${label}: weight must be 100, 200, … 900`);
   if (s.style != null && s.style !== "normal" && s.style !== "italic") add(`${path}.style`, "bad_param", `${label}: style must be normal or italic`);
 }
+
+/** An uploaded image as render sees it: natural size in px and its MIME type. Keyed by src (content hash). */
+export interface AssetInfo { w: number; h: number; type: string }
+export type AssetSet = Map<string, AssetInfo>;
+/** Image layer src: the first 24 hex chars of the upload's SHA-256 (scoped to the doc). */
+export const SRC_RE = /^[0-9a-f]{24}$/;
