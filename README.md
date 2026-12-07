@@ -41,17 +41,19 @@ Add `http://localhost:8788/mcp` to your agent as a Streamable HTTP MCP server, t
 | Click | Select the top-level layer |
 | Double-click | Go one level deeper (group child, repeat instance, a layer inside a symbol, glyph) |
 | Shift+click | Add to the selection |
-| Esc | Close a thread, comment mode or compare; clear the selection; then back to the latest version |
-| C / ⌘C | Copy a link to the selection |
+| Tab / Shift+Tab | Select the next / previous top-level layer (revealed if off screen) |
+| Esc | Close a thread, comment mode, compare, or the history or notes panel; clear the selection; then back to the latest version |
+| ⌘C / Ctrl+C | Copy a link to the selection (or the doc); copies highlighted text instead when there is some |
 | F | Fit everything (or the selection) |
+| Shift+1 / Shift+0 | Fit everything / zoom to 100% |
 | L | Show or hide the layers panel |
 | E | Export the artboard (SVG, PNG, PDF) or every artboard as one PDF |
 | I, or drop a file | Upload a PNG or JPEG; its src goes to the clipboard for your agent |
-| H | Hide the selection in this view only |
-| M | Comment mode: click anything (a layer, or a glyph/anchor you double-clicked first) to pin a thread; opens the comments list |
-| Shift+M | Show or hide resolved comments |
+| Shift+H | Hide the selection in this view only |
+| C | Comment mode: click anything (a layer, or a glyph/anchor you double-clicked first) to pin a thread; with a selection, starts a comment on it. ↵ sends, Shift+↵ is a new line |
+| Shift+C | Show or hide resolved comments |
 | N | Notes for the current artboard (markdown; ⌘↵ saves) |
-| V | History: click a version to view it read-only (`?v=N&pin`) |
+| H | History: click a version to view it read-only (`?v=N&pin`); ↑/↓ step through versions |
 | D | Compare the version shown (or the one before latest) with the latest; O toggles side by side / onion skin, ←/→ the onion opacity |
 | + / − | Zoom |
 | Drag, Space+drag, scroll | Pan |

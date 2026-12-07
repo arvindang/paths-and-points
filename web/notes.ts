@@ -215,7 +215,8 @@ export function initNotes(host: ViewerHost, panels: SidePanels) {
   host.on("doc", () => (loaded ? load() : undefined));
   host.on("draw", () => on && render());
   host.onKey((e) => {
-    if (e.key === "n" || e.key === "N") return toggle(), true;
+    if (e.code === "KeyN" && !e.shiftKey) return toggle(), true;
+    if (e.key === "Escape" && on && !host.selection().length) return toggle(false), true;
     return false;
   });
   load();

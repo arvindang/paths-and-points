@@ -86,13 +86,25 @@ export function initHistory(host: ViewerHost, panels: SidePanels) {
     compare.open(from, latest);
   }
 
+  /** Up/Down with the panel open: view the newer or older version. */
+  function step(dir: 1 | -1) {
+    if (!versions?.length) return;
+    const i = versions.findIndex((v) => v.version === host.shownVersion());
+    const next = versions[Math.min(versions.length - 1, Math.max(0, (i < 0 ? 0 : i) + dir))];
+    if (!next || next.version === host.shownVersion()) return;
+    host.showVersion(next.version === host.latest() ? null : next.version);
+  }
+
   btn.addEventListener("click", () => toggle());
   host.on("draw", render);
   host.on("doc", () => (on ? load() : render()));
   host.onKey((e) => {
     if (compare.isOpen()) return compare.key(e);
-    if (e.key === "v" || e.key === "V") return toggle(), true;
-    if (e.key === "d" || e.key === "D") return compareDefault(), true;
+    if (e.key === "Escape") return on && !host.selection().length ? (toggle(false), true) : false;
+    if (e.shiftKey) return false;
+    if (e.code === "KeyH") return toggle(), true;
+    if (e.code === "KeyD") return compareDefault(), true;
+    if (on && (e.key === "ArrowDown" || e.key === "ArrowUp")) return step(e.key === "ArrowDown" ? 1 : -1), true;
     return false;
   });
 }

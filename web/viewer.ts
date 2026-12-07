@@ -1,7 +1,7 @@
 // The viewer: artboards rendered by the Worker, inlined as SVG on a pan/zoom stage. People select
 // layers, glyphs and anchors and copy links to them; the agent's edits arrive over the WebSocket.
 // Comments, notes, history and compare live in their own modules (web/collab.ts), built on ViewerHost.
-import type { ViewerHost } from "./host";
+import { MOD, type ViewerHost } from "./host";
 import { initCollab } from "./collab";
 
 type Vec2 = [number, number];
@@ -289,7 +289,7 @@ function drawLayers() {
     const eye = document.createElement("button");
     eye.className = "eye";
     eye.textContent = hiddenInView.has(id) ? "◌" : "●";
-    eye.title = f.hidden ? "Hidden in the doc" : "Hide in this view only (H)";
+    eye.title = f.hidden ? "Hidden in the doc" : "Hide in this view only (Shift+H)";
     eye.addEventListener("click", (e) => {
       e.stopPropagation();
       toggleHidden([id]);
@@ -550,6 +550,7 @@ function toggleLayers() {
 }
 
 $("copyBtn").addEventListener("click", copyLink);
+$("copyBtn").querySelector("kbd")!.textContent = `${MOD}C`;
 $("fitBtn").addEventListener("click", () => fit());
 $("exportBtn").addEventListener("click", toggleExport);
 $("layersBtn").addEventListener("click", toggleLayers);
@@ -566,32 +567,70 @@ nameInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter" || e.key === "Escape") nameInput.blur();
 });
 
+/** Top-level layers in panel order (topmost first), artboard by artboard. */
+function topLayers(): string[] {
+  if (!state) return [];
+  const facts = state.render.facts;
+  return state.render.artboards.flatMap((ab) => [...(facts[ab.id]?.contains ?? [])].reverse());
+}
+
+/** Tab / Shift+Tab: the next or previous top-level layer, revealed if it's off screen. */
+function stepLayer(dir: 1 | -1) {
+  const ids = topLayers();
+  if (!ids.length) return;
+  const cur = selection[0] ? ids.indexOf(parseRef(selection[0])!.id) : -1;
+  const id = ids[cur < 0 ? (dir > 0 ? 0 : ids.length - 1) : (cur + dir + ids.length) % ids.length];
+  select(id);
+  const b = refBox(id);
+  if (!b) return;
+  const s = toScreen(b), r = stage.getBoundingClientRect();
+  if (s.x < 0 || s.y < 0 || s.x + s.w > r.width || s.y + s.h > r.height) fit(pad(b, Math.max(b.w, b.h) * 0.6 + 60));
+}
+
+/** Text highlighted on the page (notes, a comment): Cmd+C should copy that, as usual. */
+const hasTextSelection = () => getSelection()?.isCollapsed === false;
+
 document.addEventListener("keydown", (e) => {
-  if ((e.target as HTMLElement).closest("input, textarea")) return;
-  if (e.metaKey || e.ctrlKey) {
-    if (e.key === "c" && selection.length) {
-      e.preventDefault();
-      copyLink();
-    }
+  if ((e.target as HTMLElement).closest("input, textarea, select, [contenteditable]")) return;
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.code === "KeyC" && !hasTextSelection()) {
+    e.preventDefault();
+    copyLink();
+    return;
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.code === "Space") {
+    space = true;
+    stage.classList.add("space");
+    e.preventDefault();
     return;
   }
   const rect = stage.getBoundingClientRect();
-  switch (e.key) {
-    case " ": space = true; stage.classList.add("space"); e.preventDefault(); break;
-    case "Escape": if (!keyHooks.some((h) => h(e))) select(null); $("exportMenu").hidden = true; break;
-    case "c": case "C": copyLink(); break;
-    case "f": case "F": fit(selection.length ? pad(union(selection.map(refBox))!, 40) : null); break;
-    case "l": case "L": toggleLayers(); break;
-    case "e": case "E": toggleExport(); break;
-    case "i": case "I": $<HTMLInputElement>("imageFile").click(); break;
-    case "h": case "H": if (selection.length) toggleHidden([...new Set(selection.map((s) => parseRef(s)!.id))]); break;
-    case "+": case "=": zoomAt(1.25, rect.width / 2, rect.height / 2); break;
-    case "-": case "_": zoomAt(0.8, rect.width / 2, rect.height / 2); break;
-    default: if (keyHooks.some((h) => h(e))) e.preventDefault();
+  const shift = e.shiftKey;
+  if (e.key === "Escape") {
+    if (!keyHooks.some((h) => h(e))) select(null);
+    $("exportMenu").hidden = true;
+    return;
   }
+  // collaboration keys first (compare takes every key while it's open)
+  if (keyHooks.some((h) => h(e))) return void e.preventDefault();
+  // Tab steps layers from the canvas; on a button or row it moves focus as usual
+  if (e.key === "Tab" && !(e.target as HTMLElement).closest("button, a, [tabindex]:not(#stage)")) stepLayer(shift ? -1 : 1);
+  else if (e.key === "+" || e.key === "=") zoomAt(1.25, rect.width / 2, rect.height / 2);
+  else if (e.key === "-" || e.key === "_") zoomAt(0.8, rect.width / 2, rect.height / 2);
+  else if (shift && e.code === "Digit1") fit();
+  else if (shift && e.code === "Digit0") zoomAt(1 / view.z, rect.width / 2, rect.height / 2);
+  else if (shift && e.code === "KeyH") {
+    if (selection.length) toggleHidden([...new Set(selection.map((s) => parseRef(s)!.id))]);
+  } else if (shift) return;
+  else if (e.code === "KeyF") fit(selection.length ? pad(union(selection.map(refBox))!, 40) : null);
+  else if (e.code === "KeyL") toggleLayers();
+  else if (e.code === "KeyE") toggleExport();
+  else if (e.code === "KeyI") $<HTMLInputElement>("imageFile").click();
+  else return;
+  e.preventDefault();
 });
 document.addEventListener("keyup", (e) => {
-  if (e.key === " ") {
+  if (e.code === "Space") {
     space = false;
     stage.classList.remove("space");
   }

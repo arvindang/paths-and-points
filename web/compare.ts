@@ -127,8 +127,8 @@ export function initCompare(host: ViewerHost) {
     isOpen: () => open,
     /** Every key while open: O mode, Esc or D close, ←/→ the slider. */
     key(e: KeyboardEvent): boolean {
-      if (e.key === "Escape" || e.key === "d" || e.key === "D") return close(), true;
-      if (e.key === "o" || e.key === "O") return toggleMode(), true;
+      if (e.key === "Escape" || e.code === "KeyD") return close(), true;
+      if (e.code === "KeyO") return toggleMode(), true;
       if (mode === "onion" && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
         slider.value = String(Number(slider.value) + (e.key === "ArrowLeft" ? -10 : 10));
         slider.dispatchEvent(new Event("input"));

@@ -148,7 +148,7 @@ export function initComments(host: ViewerHost, panels: SidePanels) {
     pop.querySelector(".items")!.innerHTML = items;
     const ta = pop.querySelector("textarea")!;
     ta.placeholder = "draft" in active ? "Say what should change…" : "Reply…";
-    pop.querySelector("button[type=submit]")!.innerHTML = `${"draft" in active ? "Comment" : "Reply"} <kbd>${MOD}↵</kbd>`;
+    pop.querySelector("button[type=submit]")!.innerHTML = `${"draft" in active ? "Comment" : "Reply"} <kbd>↵</kbd>`;
     placePopover();
   }
 
@@ -232,7 +232,8 @@ export function initComments(host: ViewerHost, panels: SidePanels) {
     }
   });
   form.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+    // Enter sends, Shift+Enter is a new line (Cmd+Enter sends too)
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       form.requestSubmit();
     } else if (e.key === "Escape") {
@@ -374,8 +375,18 @@ export function initComments(host: ViewerHost, panels: SidePanels) {
       if (mode) return setMode(false), true;
       return false;
     }
-    if (e.key === "m") return setMode(!mode), true;
-    if (e.key === "M") return toggleResolved(), true;
+    if (e.code === "KeyC" && e.shiftKey) {
+      if (!mode) setMode(true);
+      return toggleResolved(), true;
+    }
+    if (e.code === "KeyC") {
+      // like the siblings: C with a selection starts a comment on it
+      const ref = host.selection()[0];
+      if (mode) setMode(false);
+      else if (ref && host.pinned() == null) setMode(true), startDraft(ref, null);
+      else setMode(true);
+      return true;
+    }
     return false;
   });
   load();
