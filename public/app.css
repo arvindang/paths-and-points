@@ -144,10 +144,56 @@ body.no-layers .hints { left: 0; }
 
 /* ---------- home ---------- */
 body.home { overflow: auto; background: #f3ede2; }
-.home-main { max-width: 620px; margin: 12vh auto; padding: 0 24px; font-size: 16px; }
-.home-main h1 { font-size: 40px; margin: 16px 0 8px; letter-spacing: -0.02em; }
-.home-main .lede { font-size: 19px; color: #3d362e; }
-.home-main li { margin: 6px 0; }
+.home-main {
+  min-height: 100%; display: grid; place-items: center;
+  padding: max(48px, env(safe-area-inset-top)) 16px 48px; font-size: 14px;
+  background-image: radial-gradient(#d9cfbe 1px, transparent 1px); background-size: 24px 24px;
+}
+.home-card {
+  width: min(520px, 100%); padding: 32px; border-radius: 16px;
+  background: var(--panel); border: 1px solid var(--line); box-shadow: 0 12px 40px rgb(60 45 20 / 0.08), 0 1px 2px rgb(60 45 20 / 0.06);
+}
+.home-card h1 { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; font-size: 26px; letter-spacing: -0.02em; }
+.home-card h1 img { flex: none; }
+.home-card .lede { margin: 0 0 22px; color: var(--muted); font-size: 14px; line-height: 1.5; }
+.home-card form { display: flex; gap: 8px; margin-bottom: 24px; }
+.home-card input {
+  flex: 1; min-width: 0; height: 36px; padding: 0 12px; font: inherit; font-size: 14px; color: var(--ink);
+  border: 1px solid var(--line); border-radius: 8px; background: #fff;
+}
+.home-card input:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+.home-card .btn { flex: none; height: 36px; padding: 0 16px; font-size: 14px; }
+.home-card .btn:disabled { opacity: 0.6; cursor: default; }
+.home-card h3 { margin: 0 0 8px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.home-card .field { display: flex; gap: 8px; }
+.home-card #mcpUrl { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; background: #f7f4ee; color: var(--ink); }
+.home-note { margin: 10px 0 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.recent { list-style: none; margin: 0 0 24px; padding: 0; }
+.recent li { position: relative; }
+.recent a {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+  padding: 8px 40px 8px 10px; margin: 0 -10px; border-radius: 8px; color: inherit; text-decoration: none;
+}
+.recent a span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent a:hover { background: #f1ece3; }
+.recent time { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.recent .forget {
+  position: absolute; right: -6px; top: 50%; transform: translateY(-50%);
+  width: 28px; height: 28px; border: 0; border-radius: 6px; background: none;
+  color: var(--muted); font-size: 16px; cursor: pointer; opacity: 0;
+}
+.recent li:hover .forget, .recent .forget:focus-visible { opacity: 1; }
+.recent .forget:hover { background: #e9e3d8; color: var(--ink); }
+@media (pointer: coarse) { .recent .forget { opacity: 1; } }
+body.home .toast { bottom: max(24px, env(safe-area-inset-bottom)); }
+@media (max-width: 480px) {
+  .home-main { padding: 20px 12px; place-items: start center; }
+  .home-card { padding: 24px 20px; border-radius: 14px; }
+  .home-card h1 { font-size: 23px; }
+  .home-card input { font-size: 16px; } /* no zoom-on-focus in iOS Safari */
+}
+/* the not-found page the viewer draws into body */
+.home-main > h1 { font-size: 32px; margin: 0 0 8px; }
 
 /* ---------- collaboration: comments, notes, history, compare ---------- */
 .btn.sm { height: 26px; padding: 0 8px; font-size: 12px; }
@@ -281,7 +327,6 @@ body.pinned .version { color: #b46a00; font-weight: 600; }
 
 .pinned-bar { white-space: nowrap; max-width: calc(100vw - 24px); }
 .pinned-bar .what { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.home-main code { overflow-wrap: anywhere; }
 
 /* ---------- responsive ---------- */
 

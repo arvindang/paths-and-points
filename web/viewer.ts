@@ -1,7 +1,7 @@
 // The viewer: artboards rendered by the Worker, inlined as SVG on a pan/zoom stage. People select
 // layers, glyphs and anchors and copy links to them; the agent's edits arrive over the WebSocket.
 // Comments, notes, history and compare live in their own modules (web/collab.ts), built on ViewerHost.
-import { MOD, type ViewerHost } from "./host";
+import { MOD, rememberDoc, type ViewerHost } from "./host";
 import { initCollab } from "./collab";
 
 type Vec2 = [number, number];
@@ -111,6 +111,7 @@ async function load() {
 function draw() {
   if (!state) return;
   document.title = `${state.name} · Paths & Points`;
+  rememberDoc(docId, state.name);
   const name = $<HTMLInputElement>("docName");
   if (document.activeElement !== name) name.value = state.name;
   $("version").textContent = pinned != null ? `v${state.version} of ${state.latest}` : `v${state.version}`;

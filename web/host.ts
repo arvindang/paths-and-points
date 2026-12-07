@@ -66,6 +66,16 @@ export const prefs = {
   },
 };
 
+/** Docs this browser opened, newest first, for the home page. Only a convenience: forgetting one never touches the doc. */
+export interface Recent { id: string; name: string; at: number }
+export function rememberDoc(id: string, name: string) {
+  const list = prefs.get<Recent[]>("recent", []).filter((r) => r.id !== id);
+  prefs.set("recent", [{ id, name, at: Date.now() }, ...list].slice(0, 12));
+}
+export function forgetDoc(id: string) {
+  prefs.set("recent", prefs.get<Recent[]>("recent", []).filter((r) => r.id !== id));
+}
+
 const token = (n: number) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("");
 const ADJECTIVES = ["Amber", "Brisk", "Cobalt", "Dusky", "Ember", "Fern", "Gilded", "Hazel", "Indigo", "Jade", "Kindly", "Lucid", "Mossy", "Nimble", "Ochre", "Plucky", "Quiet", "Rosy", "Sage", "Teal", "Umber", "Vivid", "Witty", "Zesty"];
 const ANIMALS = ["Otter", "Heron", "Lynx", "Finch", "Badger", "Marten", "Gecko", "Ibis", "Koala", "Lemur", "Moth", "Newt", "Orca", "Puffin", "Quail", "Raven", "Stoat", "Tapir", "Vole", "Wren", "Yak", "Zebu"];
