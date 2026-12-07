@@ -335,6 +335,11 @@ export function initComments(host: ViewerHost, panels: SidePanels) {
   host.on("draw", () => {
     if (!threads.size) load();
     else drawPins();
+    // a thread opened from a ?c= link before the artboards were drawn showed its ref as gone
+    if (active && "id" in active && pop.querySelector(".chip.gone")) {
+      const t = threads.get(active.id);
+      if (t && keyOf(t)) renderPopover();
+    }
   });
   // targets move with renames and removals: the server knows where each thread points now
   host.on("doc", load);

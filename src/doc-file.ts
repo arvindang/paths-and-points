@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { newCommentId, newLockToken, newThreadId } from "./ids.ts";
 import type { Env } from "./index.ts";
-import { type Issue, type VectorDoc, emptyDoc, formatRef, parseRef, validate } from "./schema.ts";
+import { type Issue, type VectorDoc, emptyDoc, formatRef, parseRef, refTop, validate } from "./schema.ts";
 import { type EditOp, allIds, applyOps, canonical, diff, findArtboard, findLayer, refProblem } from "./tree.ts";
 import {
   type ArtboardNotes, type AuthorKind, type CollabMessage, type OrphanedComment, type RefTarget, type Thread, type ThreadStatus, type VersionDiff,
@@ -524,13 +524,15 @@ export class VectorDocFile extends DurableObject<Env> {
   private targetOf(ref: string, doc: VectorDoc, ids: Set<string>, aliases?: Map<string, AliasRow>): RefTarget {
     const r = parseRef(ref);
     if (!r) return { status: "unknown", ref: null, message: `"${ref}" is not a ref` };
-    if (ids.has(r.id)) {
+    // a ref inside a placed symbol (use/inner) lives or moves with its top-level use layer
+    const top = refTop(r.id);
+    if (ids.has(top)) {
       const problem = refProblem(doc, ref);
       return problem ? { status: "unknown", ref, message: problem } : { status: "ok", ref };
     }
-    const a = aliases ? aliases.get(r.id) : this.sql.exec<AliasRow>("SELECT * FROM aliases WHERE old_id = ?", r.id).toArray()[0];
+    const a = aliases ? aliases.get(top) : this.sql.exec<AliasRow>("SELECT * FROM aliases WHERE old_id = ?", top).toArray()[0];
     if (a?.new_id) {
-      const now = formatRef(a.new_id, r.instance, r.part, r.index);
+      const now = formatRef(a.new_id + r.id.slice(top.length), r.instance, r.part, r.index);
       const problem = refProblem(doc, now);
       return problem ? { status: "unknown", ref: now, since: a.version, message: problem } : { status: "renamed", ref: now, since: a.version };
     }

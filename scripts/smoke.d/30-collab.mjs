@@ -34,7 +34,7 @@ export async function run({ call, ok, base, UA }) {
   // ---------- comments ----------
 
   const tooFar = await call("comment", { link: `${link}#title.glyph:9`, text: "Which glyph?" }, true);
-  ok(tooFar.includes("has 5 glyphs"), "a comment on a glyph that isn't there is refused");
+  ok(tooFar.includes("has no glyph 9"), "a comment on a glyph that isn't there is refused");
 
   const posted = await call("comment", { link: `${link}#title.glyph:2`, text: "Should the E be lighter?" });
   ok(/\?c=[a-z0-9]{10}$/.test(posted.comment_link) && posted.pinned_to === "title.glyph:2", "comment pins a thread to a glyph");
