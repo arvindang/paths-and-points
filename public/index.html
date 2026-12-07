@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paths &amp; Points — a vector canvas your LLM draws on</title>
+<meta name="description" content="Your agent draws posters, logos and type as real vector layers over MCP. Point at any layer, anchor or glyph with a link.">
+<link rel="icon" href="/favicon.svg">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body class="home">
+<main class="home-main">
+  <img src="/favicon.svg" alt="" width="48" height="48">
+  <h1>Paths &amp; Points</h1>
+  <p class="lede">A vector canvas your LLM draws on. It writes shapes, paths, groups and real type as layers over MCP; you watch them render and point back at any layer, anchor or glyph with a link.</p>
+  <ol>
+    <li>Add the MCP server to your agent: <code id="mcp">/mcp</code></li>
+    <li>Ask it for a poster, a logo, a wordmark.</li>
+    <li>Click what you want changed, copy the link, paste it back.</li>
+  </ol>
+  <p><button class="btn primary" id="newDoc">New empty doc</button></p>
+</main>
+<script type="module" src="/js/home.js"></script>
+</body>
+</html>

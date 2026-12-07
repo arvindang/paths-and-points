@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "paths-and-points",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "build": { "command": "npm run build:web", "watch_dir": ["src", "web"] },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/mcp", "/mcp/*", "/d/*"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "DOCS", "class_name": "VectorDocFile" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["VectorDocFile"] }],
+  "analytics_engine_datasets": [{ "binding": "EVENTS", "dataset": "paths_and_points_events" }],
+  "observability": { "enabled": true }
+}

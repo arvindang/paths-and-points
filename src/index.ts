@@ -1,0 +1,114 @@
+import { VectorDocFile } from "./doc-file.ts";
+import { handleMcp } from "./mcp.ts";
+import { newDocId } from "./ids.ts";
+import { countryOf, track } from "./analytics.ts";
+import { rasterize, renderFor } from "./built.ts";
+import type { VectorDoc } from "./schema.ts";
+
+export { VectorDocFile };
+
+export interface Env {
+  DOCS: DurableObjectNamespace<VectorDocFile>;
+  ASSETS: Fetcher;
+  EVENTS?: AnalyticsEngineDataset;
+}
+
+const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+
+/** Errors are {error}; the status comes from the message, so keep wording in step with this (and mcp.ts errorKind). */
+const errorStatus = (message: string) =>
+  /version conflict|being edited by another session/i.test(message) ? 409
+  : /too large/i.test(message) ? 413
+  : /not found/i.test(message) ? 404
+  : 400;
+
+/** Doc links are the only access control, so keep them out of search indexes and Referer headers. */
+const PRIVATE_HEADERS = { "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer" };
+
+/** The viewer inlines SVG the Worker generated from validated data; nothing user-authored runs or loads. */
+const VIEWER_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'";
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const res = await route(request, env, ctx);
+    const path = new URL(request.url).pathname;
+    if (res.status === 101 || !(path.startsWith("/d/") || path.startsWith("/api/"))) return res;
+    const out = new Response(res.body, res);
+    for (const [k, v] of Object.entries(PRIVATE_HEADERS)) out.headers.set(k, v);
+    return out;
+  },
+} satisfies ExportedHandler<Env>;
+
+async function route(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const url = new URL(request.url);
+  const path = url.pathname;
+
+  if (path === "/mcp" || path.startsWith("/mcp/")) return handleMcp(request, env, ctx);
+
+  // Viewer page for /d/<doc>; the #refs are read client-side
+  if (/^\/d\/[a-z0-9]+\/?$/.test(path)) {
+    const page = await env.ASSETS.fetch(new Request(new URL("/doc", url), request));
+    const out = new Response(page.body, page);
+    out.headers.set("Content-Security-Policy", VIEWER_CSP);
+    out.headers.set("Cache-Control", "no-cache");
+    return out;
+  }
+
+  const stub = (docId: string) => env.DOCS.get(env.DOCS.idFromName(docId));
+
+  try {
+    if (path === "/api/docs" && request.method === "POST") {
+      const body = (await request.json().catch(() => ({}))) as { name?: string };
+      const id = newDocId();
+      const state = await stub(id).init(id, String(body.name || "Untitled").slice(0, 120), undefined, "person");
+      ctx.waitUntil(track(env, { event: "create", name: "web", docId: id, country: countryOf(request) }));
+      return json({ ...state, link: `${url.origin}/d/${id}` }, 201);
+    }
+
+    // state + the render: per-artboard SVG and every ref's measured facts
+    let m = path.match(/^\/api\/docs\/([a-z0-9]+)$/);
+    if (m) {
+      const s = stub(m[1]);
+      if (request.method === "PATCH") {
+        const body = (await request.json().catch(() => ({}))) as { name?: string };
+        if (body.name) await s.rename(String(body.name).slice(0, 120));
+      }
+      if (!(await s.exists())) return json({ error: "not_found" }, 404);
+      const state = await s.getState();
+      const r = await renderFor(m[1], state.version, state.doc as VectorDoc);
+      return json({ ...state, render: r });
+    }
+
+    m = path.match(/^\/api\/docs\/([a-z0-9]+)\/ws$/);
+    if (m) {
+      const s = stub(m[1]);
+      if (!(await s.exists())) return json({ error: "not_found" }, 404);
+      return s.fetch(request);
+    }
+
+    // export: an artboard as SVG or PNG
+    m = path.match(/^\/api\/docs\/([a-z0-9]+)\/artboards\/([a-z][a-z0-9-]*)\.(svg|png)$/);
+    if (m) {
+      const [, docId, abId, ext] = m;
+      const s = stub(docId);
+      if (!(await s.exists())) return json({ error: "not_found" }, 404);
+      const v = url.searchParams.get("v");
+      const t = (await s.getDoc(v && /^\d+$/.test(v) ? Number(v) : undefined)) as unknown as { version: number; doc: VectorDoc };
+      const r = await renderFor(docId, t.version, t.doc);
+      const ab = r.artboards.find((a) => a.id === abId);
+      if (!ab) return json({ error: `Artboard "${abId}" not found` }, 404);
+      const name = `${abId}-v${t.version}.${ext}`;
+      const headers = { "Content-Disposition": `${url.searchParams.has("download") ? "attachment" : "inline"}; filename="${name}"`, "Cache-Control": "private, max-age=60" };
+      if (ext === "svg") return new Response(ab.svg, { headers: { ...headers, "Content-Type": "image/svg+xml", "Content-Security-Policy": "script-src 'none'" } });
+      const scale = Math.min(4, Math.max(0.1, Number(url.searchParams.get("scale") ?? 2) || 2));
+      const longest = Math.min(8192, Math.max(ab.size[0], ab.size[1]) * scale);
+      const png = await rasterize(ab.svg, ab.size, longest);
+      return new Response(png, { headers: { ...headers, "Content-Type": "image/png" } });
+    }
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return json({ error: message }, errorStatus(message));
+  }
+
+  return env.ASSETS.fetch(request);
+}

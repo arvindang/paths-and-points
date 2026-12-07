@@ -1,0 +1,27 @@
+{
+  "name": "paths-and-points",
+  "version": "0.1.0",
+  "description": "Paths & Points — a vector canvas that LLMs draw on over MCP, with links to exact layers, anchors and glyphs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:web": "esbuild web/viewer.ts web/home.ts --bundle --format=esm --target=es2022 --platform=browser --minify --outdir=public/js",
+    "dev": "wrangler dev --port 8788 --host localhost:8788",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc -p . && tsc -p web",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "license": "FSL-1.1-ALv2",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@resvg/resvg-wasm": "^2.6.2",
+    "opentype.js": "^2.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261203.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.171.1"
+  }
+}

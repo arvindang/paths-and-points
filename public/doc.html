@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Paths &amp; Points</title>
+<link rel="icon" href="/favicon.svg">
+<link rel="stylesheet" href="/app.css">
+<link rel="modulepreload" href="/js/viewer.js">
+</head>
+<body>
+<header class="bar">
+  <a class="brand" href="/" title="Paths &amp; Points"><img src="/favicon.svg" alt="" width="20" height="20"><span class="hide-sm">Paths &amp; Points</span></a>
+  <span class="sep"></span>
+  <input class="doc-name" id="docName" aria-label="Doc name" spellcheck="false">
+  <span class="version" id="version" title="Version">v–</span>
+  <span class="dot" id="liveDot" title="Connecting…"></span>
+  <span class="spacer"></span>
+  <button class="btn" id="layersBtn" aria-pressed="true" title="Show or hide the layers panel">Layers <kbd>L</kbd></button>
+  <button class="btn" id="fitBtn" title="Fit everything in view">Fit <kbd>F</kbd></button>
+  <button class="btn" id="exportBtn" title="Download the current artboard as SVG or PNG">Export <kbd>E</kbd></button>
+  <button class="btn primary" id="copyBtn" title="Copy a link to the selection (or the doc)">Copy link <kbd>C</kbd></button>
+</header>
+
+<div class="working" id="working" hidden><span class="pulse"></span><span id="workingText"></span></div>
+
+<aside class="layers" id="layers" aria-label="Layers">
+  <div class="layers-head">Layers</div>
+  <div class="layers-list" id="layerList"></div>
+</aside>
+
+<main class="stage" id="stage" tabindex="-1" aria-label="Canvas. Click a layer to select it; double-click for a glyph or a layer inside a group.">
+  <div class="world" id="world"></div>
+  <svg class="overlay" id="overlay" aria-hidden="true"></svg>
+  <div class="empty" id="empty" hidden>
+    <p><strong>Nothing drawn yet.</strong></p>
+    <p>Ask your agent to draw here. It connects to <code id="mcpUrl"></code> and writes to this link.</p>
+  </div>
+</main>
+
+<div class="inspector" id="inspector" hidden></div>
+
+<div class="menu" id="exportMenu" hidden>
+  <a id="exportSvg" download>SVG</a>
+  <a id="exportPng" download>PNG @2x</a>
+</div>
+
+<div class="toast" id="toast" role="status" hidden></div>
+
+<footer class="hints hide-sm">
+  <span><kbd>Click</kbd> select</span>
+  <span><kbd>Dbl-click</kbd> go deeper</span>
+  <span><kbd>Shift</kbd> add</span>
+  <span><kbd>Esc</kbd> clear</span>
+  <span><kbd>H</kbd> hide in view</span>
+  <span><kbd>Space</kbd>+drag pan</span>
+  <span><kbd>⌘</kbd>+scroll zoom</span>
+  <span><kbd>+</kbd><kbd>−</kbd> zoom</span>
+</footer>
+<script type="module" src="/js/viewer.js"></script>
+</body>
+</html>

@@ -1,0 +1,532 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { z } from "zod";
+import type { Env } from "./index.ts";
+import { links, newDocId, parseLink } from "./ids.ts";
+import { clientFromUserAgent, countryOf, track } from "./analytics.ts";
+import { type Alias, type CommitResult, ToolError, checkDoc } from "./doc-file.ts";
+import { type VectorDoc, formatRef, parseRef, schemaDoc } from "./schema.ts";
+import { type EditOp, allIds, didYouMean, findLayer, refProblem } from "./tree.ts";
+import type { LayerFacts, Rendered } from "./render.ts";
+import { type Box, unionBox } from "./geometry.ts";
+import { rasterize, renderFor, toBase64 } from "./built.ts";
+import { searchFamilies } from "./fonts.ts";
+
+/** The whole contract is structural. It says how docs, ids and links work, never what a design should look like. */
+export const CONTRACT = `Paths & Points is a vector canvas. You draw by writing a declarative layer document in JSON (shapes, paths, type, groups, repeats); the person watches it render live in their browser and sends you links that point at artboards, layers, single anchor points or single glyphs.
+
+The contract (structural only, the design itself is yours):
+1. A doc is one JSON document: {"units":"px","swatches":{…},"fonts":{…},"artboards":[{"id","size":[w,h],"layers":[…]}]}. Layers paint in list order, first at the back. Text is set from real font outlines and drawn as paths, so what you get back is exact.
+2. Every artboard and layer has an id you choose: a lowercase slug that says what it is (sun, horizon, title, ray). Not its type alone (ellipse-3) and not its history (title-v2). Ids are the addresses people link to, unique across the doc.
+3. Ids are stable. Never renumber or rename to tidy up. When you rewrite the whole doc, keep the id of every layer that is still the same thing. Rename only when a layer's meaning changes, with edit_layers op "rename" (or renames on write_doc): old links then follow it.
+4. A link like <origin>/d/<doc>#title.glyph:3,horizon points at things: a bare id is a whole layer or artboard, rays:7 is the 7th instance of a repeat, horizon.anchor:4 is the 4th anchor point of a shape or path, title.glyph:3 is the 3rd glyph of a text layer (whitespace skipped). Refs are comma-separated; ?v=<n> is the version the person was looking at.
+5. When a message has a link with #refs, call resolve on it before changing anything. It says what each ref is: the layer's JSON, its measured bounds, anchors or glyphs, what draws it and what it contains, and whether it changed since the person looked.
+6. Edit only what's linked. Change the referenced layers with edit_layers (a glyph is changed through its text layer's glyphs; an anchor through its path's d or its shape's parameters) and leave everything else as it is. write_doc replaces the whole doc: use it for a new design or when the person asks for a broad change.
+7. Look at your work. render returns the artboard as an image (or a close-up of some refs). Render after every substantial change and fix what you see before you report back.
+
+Workflow: get_doc first. To change a doc: start_edit (claims it for 10 minutes; the viewer shows your task and highlights the refs you name) → edit_layers or write_doc with the lock and the base_version it returned. A write is rejected if the doc is invalid (the error lists every problem) or someone saved after your base_version; nothing is applied in either case. Render warnings (a font that didn't load, a missing glyph, a layer off the artboard) come back with each save. find_fonts lists Google Fonts families with their weights.
+
+Document format:
+${schemaDoc()}`;
+
+const text = (value: unknown) => ({
+  content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }],
+});
+const fail = (message: string) => ({ content: [{ type: "text" as const, text: message }], isError: true });
+type ToolResult = ReturnType<typeof text> | { content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[] };
+
+interface ToolEvent { docId?: string; detail?: string; size?: number; warnings?: number }
+
+/** Errors grouped by cause, so a report can tell conflicts from bad links. Keep error wording in step with this. */
+export const errorKind = (message: string) =>
+  /didn't pass its lock/i.test(message) ? "no_lock"
+  : /being edited by another session|version conflict/i.test(message) ? "conflict"
+  : /couldn't read|no refs in that link/i.test(message) ? "bad_link"
+  : /^invalid (doc|edit)/i.test(message) ? "invalid"
+  : /too large/i.test(message) ? "too_large"
+  : /not found/i.test(message) ? "not_found"
+  : "error";
+
+const iso = (ms: number) => new Date(ms).toISOString();
+const ANCHOR_CAP = 64;
+
+/** One line per layer, in paint order: what get_doc and writes return for orientation. */
+function layerIndex(doc: VectorDoc, r: Rendered) {
+  return doc.artboards.map((ab) => ({
+    id: ab.id,
+    ...(ab.name ? { name: ab.name } : {}),
+    size: ab.size,
+    layers: ab.layers.map((l) => {
+      const f = r.facts[l.id];
+      return {
+        id: l.id,
+        type: l.type,
+        ...(f?.in ? { in: f.in } : {}),
+        ...(f?.contains ? { contains: f.contains } : {}),
+        bounds: f?.bounds ?? null,
+        ...(l.hidden ? { hidden: true } : {}),
+        ...(f?.glyphs ? { glyphs: f.glyphs.length } : {}),
+        ...(f?.anchors ? { anchors: f.anchors.length } : {}),
+      };
+    }),
+  }));
+}
+
+/** What a ref is, measured. Layer facts are trimmed so a long path doesn't flood the reply. */
+function refFacts(doc: VectorDoc, r: Rendered, ref: string): { ok: true; out: Record<string, unknown> } | { ok: false; message: string } {
+  const p = parseRef(ref)!;
+  const f = r.facts[p.id];
+  if (!f) return { ok: false, message: `"${p.id}" isn't drawn in any artboard` };
+  if (f.kind === "artboard") {
+    const ab = doc.artboards.find((a) => a.id === p.id)!;
+    return { ok: true, out: { kind: "artboard", size: ab.size, ...(ab.background ? { background: ab.background } : {}), contains: f.contains, layers: ab.layers.length } };
+  }
+  const layer = findLayer(doc, p.id)!.layer;
+  if (p.instance) {
+    const inst = f.instances?.[p.instance - 1];
+    return { ok: true, out: { kind: "instance", of: p.id, instance: p.instance, bounds: inst?.bounds ?? null, repeats: (layer as { of: string }).of } };
+  }
+  if (p.part === "anchor") {
+    const a = f.anchors?.[p.index! - 1];
+    if (!a) return { ok: false, message: `"${p.id}" has ${f.anchors?.length ?? 0} anchors` };
+    return { ok: true, out: { kind: "anchor", layer: p.id, type: layer.type, n: p.index, at: a.at, ...(a.in ? { handle_in: a.in } : {}), ...(a.out ? { handle_out: a.out } : {}), subpath: a.subpath, of: f.anchors!.length } };
+  }
+  if (p.part === "glyph") {
+    const g = f.glyphs?.[p.index! - 1];
+    if (!g) return { ok: false, message: `"${p.id}" has ${f.glyphs?.length ?? 0} glyphs` };
+    const o = layer.type === "text" ? layer.glyphs?.[String(p.index)] : undefined;
+    return { ok: true, out: { kind: "glyph", layer: p.id, n: p.index, chars: g.chars, line: g.line, bounds: g.bounds, font: f.text?.font, size: layer.type === "text" ? layer.size : undefined, ...(o ? { override: o } : {}), of: f.glyphs!.length } };
+  }
+  const { anchors, glyphs, ...rest } = f as LayerFacts;
+  return {
+    ok: true,
+    out: {
+      ...rest,
+      kind: "layer",
+      ...(anchors ? { anchors: anchors.slice(0, ANCHOR_CAP), ...(anchors.length > ANCHOR_CAP ? { anchors_total: anchors.length } : {}) } : {}),
+      ...(glyphs ? { glyphs: glyphs.slice(0, 200) } : {}),
+      source: layer,
+    },
+  };
+}
+
+function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
+  const origin = new URL(request.url).origin;
+  const client = clientFromUserAgent(request.headers.get("User-Agent"));
+  const country = countryOf(request);
+  const by = `agent:${client}`;
+  const L = links(origin);
+  const server = new McpServer({ name: "paths-and-points", version: "0.1.0" }, { instructions: CONTRACT });
+
+  const stubFor = (docId: string) => env.DOCS.get(env.DOCS.idFromName(docId));
+  const parse = (link: string) => {
+    const p = parseLink(link);
+    if (!p) throw new ToolError(`Couldn't read "${link}" as a Paths & Points link. Expected ${origin}/d/<doc>[#<layer>[.glyph:<n>|.anchor:<n>],…].`);
+    return p;
+  };
+
+  const wrap =
+    <A,>(tool: string, fn: (args: A, ev: ToolEvent) => Promise<ToolResult>) =>
+    async (args: A) => {
+      const started = Date.now();
+      const link = (args as { link?: unknown }).link;
+      const ev: ToolEvent = { docId: typeof link === "string" ? parseLink(link)?.docId : undefined };
+      const report = (detail: string) => ctx.waitUntil(track(env, { event: "tool", name: tool, actor: client, country, ms: Date.now() - started, ...ev, detail }));
+      try {
+        const result = await fn(args, ev);
+        report(ev.detail ?? "ok");
+        return result as ReturnType<typeof text>;
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        report(errorKind(message));
+        return fail(message);
+      }
+    };
+
+  /** What every write returns: the new version, what changed, render warnings, and where the touched layers landed. */
+  const saved = async (docId: string, res: unknown, ev: ToolEvent) => {
+    const r = res as CommitResult;
+    const rendered = await renderFor(docId, r.version, r.doc);
+    const warnings = [...r.warnings, ...rendered.warnings];
+    ev.warnings = warnings.length;
+    const ids = [...r.added, ...r.changed].filter((id) => rendered.facts[id]);
+    return text({
+      saved: {
+        doc_link: L.doc(docId),
+        version: r.version,
+        ...(r.added.length ? { added: r.added } : {}),
+        ...(r.changed.length ? { changed: r.changed } : {}),
+        ...(r.removed.length ? { removed: r.removed } : {}),
+        ...(Object.keys(r.renames).length ? { renamed: r.renames } : {}),
+      },
+      warnings: warnings.length ? warnings : "none",
+      ...(ids.length
+        ? {
+            touched: ids.slice(0, 30).map((id) => {
+              const f = rendered.facts[id];
+              return { ref: id, type: f.type, bounds: f.bounds, ...(f.in ? { in: f.in } : {}), ...(f.text ? { lines: f.text.lines } : {}) };
+            }),
+          }
+        : {}),
+      next: "render to look at the result.",
+    });
+  };
+
+  // ---------- shared input shapes ----------
+
+  const Link = z.string().describe("Any Paths & Points link for the doc, e.g. <origin>/d/<doc>#title");
+  // Light on purpose: validate() gives exact errors, and a full schema in every listing costs tokens.
+  const LayerIn = z.looseObject({ id: z.string(), type: z.string() }).describe('A layer, e.g. {"id":"sun","type":"ellipse","center":[600,500],"radius":220,"fill":"sun"}');
+  const ArtboardIn = z.looseObject({ id: z.string(), size: z.array(z.number()), layers: z.array(LayerIn) });
+  const DocIn = z.looseObject({ artboards: z.array(ArtboardIn) }).describe('The whole doc: {"units":"px","swatches"?,"fonts"?,"artboards":[{"id","size":[w,h],"layers":[…]}]}');
+  const Lock = z.string().optional().describe("Lock from start_edit. Required while the doc is claimed");
+  const BaseVersion = z.number().int().min(0).optional().describe("Doc version you edited; rejects the write if someone saved since");
+  const Summary = z.string().max(200).optional().describe("What changed, in a few words");
+  const KeepClaim = z.boolean().optional().describe("Keep your claim after saving (e.g. to fix warnings in another call). Default false");
+
+  server.registerTool(
+    "create_doc",
+    {
+      title: "Create doc",
+      description: "Create a new vector doc and return its link. Share the link with the person so they can watch it render. Pass doc to write the first version in the same call; it's rejected (and nothing is created) if it's invalid.",
+      inputSchema: { name: z.string().min(1).max(120).describe("Human name, e.g. 'Solstice poster'"), doc: DocIn.optional() },
+    },
+    wrap("create_doc", async (args: { name: string; doc?: unknown }, ev) => {
+      const a = args as { name: string; doc?: VectorDoc };
+      if (a.doc) checkDoc(a.doc);
+      const id = newDocId();
+      ev.docId = id;
+      ev.detail = a.doc ? "with_doc" : "empty";
+      const state = await stubFor(id).init(id, a.name, a.doc, by);
+      if (!a.doc) return text({ doc_link: L.doc(id), name: a.name, version: state.version, schema: schemaDoc(), next: "Share doc_link with the person. Write the first version with write_doc." });
+      const first = state.doc as VectorDoc;
+      const r = await renderFor(id, state.version, first);
+      ev.warnings = r.warnings.length;
+      return text({ doc_link: L.doc(id), name: a.name, version: state.version, warnings: r.warnings.length ? r.warnings : "none", artboards: layerIndex(first, r), next: "Share doc_link with the person, then render to look at it." });
+    }),
+  );
+
+  server.registerTool(
+    "get_doc",
+    {
+      title: "Get doc",
+      description: "Read a doc: its JSON, a layer index per artboard (paint order, what each layer draws through or contains, measured bounds), render warnings and recent history. Call this before editing. Pass version to read an older one (every version is kept).",
+      inputSchema: { link: Link, version: z.number().int().min(0).optional().describe("Read this older version instead of the current one") },
+      annotations: { readOnlyHint: true },
+    },
+    wrap("get_doc", async (a: { link: string; version?: number }, ev) => {
+      const { docId, refs } = parse(a.link);
+      const stub = stubFor(docId);
+      const state = await stub.getState();
+      const t = (await stub.getDoc(a.version)) as unknown as { version: number; doc: VectorDoc };
+      if (a.version !== undefined) ev.detail = "old_version";
+      const r = await renderFor(docId, t.version, t.doc);
+      const history = await stub.listVersions(10);
+      const empty = t.doc.artboards.length === 0;
+      return text({
+        doc: {
+          name: state.name,
+          link: L.doc(docId),
+          version: t.version,
+          ...(t.version !== state.version ? { current_version: state.version } : {}),
+          status: state.status,
+          ...(state.task ? { working_on: state.task } : {}),
+        },
+        artboards: layerIndex(t.doc, r),
+        warnings: r.warnings.length ? r.warnings : "none",
+        history: history.map((h) => ({ version: h.version, summary: h.summary, by: h.by, at: iso(h.at) })),
+        ...(refs.length ? { refs_in_link: `This link points at ${refs.join(", ")}: call resolve with it.` } : {}),
+        ...(empty ? { schema: schemaDoc(), next: "The doc is empty. Write the first version with write_doc." } : {}),
+        json: t.doc,
+      });
+    }),
+  );
+
+  server.registerTool(
+    "resolve",
+    {
+      title: "Resolve refs",
+      description:
+        "Say exactly what a link's #refs point at. For each ref: whether it's live, renamed (and what it is now) or removed; the layer's JSON; measured facts from the render (bounds, area, anchor points with handles, text lines and widths, glyph bounds, the font actually used); what draws it and what it contains; and, with ?v=<n> in the link, whether it changed since the person looked. Call this before editing anything a person linked.",
+      inputSchema: {
+        link: z.string().describe("Doc link with #<ref>,<ref>…, e.g. <origin>/d/<doc>?v=4#title.glyph:3,sun"),
+        refs: z.array(z.string()).max(50).optional().describe("Refs to resolve as well as (or instead of) the link's #fragment"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    wrap("resolve", async (a: { link: string; refs?: string[] }, ev) => {
+      const p = parse(a.link);
+      const refs = [...new Set([...p.refs, ...(a.refs ?? [])])];
+      if (!refs.length) throw new ToolError("No refs in that link. Pass a link ending in #<layer> (or #<layer>.glyph:<n>, #<layer>.anchor:<n>; comma-separate several), or pass refs.");
+      const stub = stubFor(p.docId);
+      const state = await stub.getState();
+      const doc = state.doc as VectorDoc;
+      const r = await renderFor(p.docId, state.version, doc);
+      const live = new Set(allIds(doc));
+      const parsed = refs.map((raw) => ({ raw, ref: parseRef(raw) }));
+      const aliases: Record<string, Alias> = await stub.lookupAliases(parsed.filter((x) => x.ref && !live.has(x.ref.id)).map((x) => x.ref!.id));
+      const changed = p.version !== undefined ? await stub.changedSince(p.version) : undefined;
+      const changedSince = (id: string) => (changed === undefined ? {} : { changed_since_seen: changed === null ? "unknown" : changed.includes(id) });
+      const scope = new Set<string>();
+      let misses = 0;
+      const out = parsed.map(({ raw, ref }) => {
+        if (!ref) {
+          misses++;
+          return { ref: raw, status: "unknown", message: `"${raw}" is not a ref (expected layer, layer:n, layer.anchor:k or text.glyph:k)` };
+        }
+        let id = ref.id, now: string | undefined, renamedIn: number | undefined;
+        if (!live.has(id)) {
+          const al = aliases[id];
+          if (al && al.newId === null) {
+            misses++;
+            return { ref: raw, status: "removed", removed_in: al.version, was: al.was, ...changedSince(id) };
+          }
+          if (!al) {
+            misses++;
+            return { ref: raw, status: "unknown", message: `No artboard or layer "${id}" in this doc.`, did_you_mean: didYouMean(doc, id) };
+          }
+          id = al.newId!;
+          now = formatRef(id, ref.instance, ref.part, ref.index);
+          renamedIn = al.version;
+        }
+        const target = now ?? raw;
+        const problem = refProblem(doc, target);
+        if (problem) {
+          misses++;
+          return { ref: raw, status: "unknown", ...(now ? { now } : {}), message: problem };
+        }
+        const f = refFacts(doc, r, target);
+        if (!f.ok) {
+          misses++;
+          return { ref: raw, status: "unknown", ...(now ? { now } : {}), message: f.message };
+        }
+        scope.add(id);
+        return { ref: raw, status: now ? "renamed" : "ok", ...(now ? { now, renamed_in: renamedIn } : {}), ...f.out, ...changedSince(id) };
+      });
+      ev.size = refs.length;
+      ev.warnings = misses;
+      ev.detail = misses ? "unknown_ref" : refs.some((x) => x.includes(".glyph")) ? "glyph" : refs.some((x) => x.includes(".anchor")) ? "anchor" : "layer";
+      return text({
+        doc: { name: state.name, link: L.doc(p.docId), version: state.version, status: state.status, ...(state.task ? { working_on: state.task } : {}) },
+        ...(p.version !== undefined ? { seen_version: p.version } : {}),
+        refs: out,
+        edit_scope: [...scope],
+        next: scope.size
+          ? "Change only the edit_scope layers with edit_layers (after start_edit), then render to check. Layers drawn through a group or repeat move with it."
+          : "None of these refs are live. Check did_you_mean, or ask the person for a fresh link.",
+      });
+    }),
+  );
+
+  server.registerTool(
+    "render",
+    {
+      title: "Render",
+      description:
+        "Look at the doc: returns an artboard as a PNG image. Pass refs to get a close-up of just those layers, glyphs or anchors (with some margin) instead of the whole artboard. Use it after every substantial change.",
+      inputSchema: {
+        link: Link,
+        artboard: z.string().optional().describe("Artboard id; default the first one (or the one the refs are on)"),
+        refs: z.array(z.string()).max(20).optional().describe("Zoom to these refs. Defaults to the link's #refs, if any"),
+        size: z.number().int().min(128).max(2048).optional().describe("Longest side of the image in px. Default 1024"),
+        version: z.number().int().min(0).optional().describe("Render this older version"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    wrap("render", async (a: { link: string; artboard?: string; refs?: string[]; size?: number; version?: number }, ev) => {
+      const p = parse(a.link);
+      const stub = stubFor(p.docId);
+      const t = (await stub.getDoc(a.version)) as unknown as { version: number; doc: VectorDoc };
+      const r = await renderFor(p.docId, t.version, t.doc);
+      if (!r.artboards.length) throw new ToolError("This doc has no artboards yet; nothing to render. Write one with write_doc.");
+      const refs = a.refs ?? p.refs;
+      const boxes: Box[] = [];
+      let abId = a.artboard;
+      for (const raw of refs) {
+        const problem = refProblem(t.doc, raw);
+        if (problem) throw new ToolError(`Can't zoom to "${raw}": ${problem}.`);
+        const f = refFacts(t.doc, r, raw);
+        if (!f.ok) throw new ToolError(`Can't zoom to "${raw}": ${f.message}.`);
+        const ref = parseRef(raw)!;
+        const facts = r.facts[ref.id];
+        abId ??= facts.artboard;
+        if (facts.artboard !== abId) throw new ToolError(`"${raw}" is on artboard "${facts.artboard}", not "${abId}"; render one artboard at a time.`);
+        const b = (f.out.bounds as Box | null | undefined) ?? (f.out.at ? { x: (f.out.at as number[])[0], y: (f.out.at as number[])[1], w: 0, h: 0 } : null);
+        if (b) boxes.push(b);
+      }
+      const ab = abId ? r.artboards.find((x) => x.id === abId) : r.artboards[0];
+      if (!ab) throw new ToolError(`No artboard "${abId}" (artboards: ${r.artboards.map((x) => x.id).join(", ")}).`);
+      let svg = ab.svg, view: [number, number, number, number] = [0, 0, ab.size[0], ab.size[1]];
+      const focus = unionBox(boxes);
+      if (focus) {
+        const pad = Math.max(16, 0.25 * Math.max(focus.w, focus.h));
+        view = [focus.x - pad, focus.y - pad, focus.w + 2 * pad, focus.h + 2 * pad];
+        svg = svg.replace(/^<svg ([^>]*?)viewBox="[^"]*" width="[^"]*" height="[^"]*"/, `<svg $1viewBox="${view.join(" ")}" width="${view[2]}" height="${view[3]}"`);
+      }
+      const longest = a.size ?? 1024;
+      const png = await rasterize(svg, [view[2], view[3]], longest);
+      ev.detail = focus ? "zoom" : "artboard";
+      ev.size = png.length;
+      const scale = longest / Math.max(view[2], view[3]);
+      return {
+        content: [
+          { type: "image" as const, data: toBase64(png), mimeType: "image/png" },
+          {
+            type: "text" as const,
+            text: JSON.stringify({
+              artboard: ab.id,
+              version: t.version,
+              view: { x: Math.round(view[0]), y: Math.round(view[1]), w: Math.round(view[2]), h: Math.round(view[3]) },
+              px_per_unit: Math.round(scale * 1000) / 1000,
+              ...(r.warnings.length ? { warnings: r.warnings } : {}),
+            }),
+          },
+        ],
+      };
+    }),
+  );
+
+  server.registerTool(
+    "start_edit",
+    {
+      title: "Start edit",
+      description:
+        "Claim the doc before changing it. The viewer shows your task and highlights the refs you name until you save with edit_layers or write_doc (with the returned lock) or call release_edit. Claims expire after 10 minutes; pass your lock to renew one.",
+      inputSchema: {
+        link: Link,
+        task: z.string().min(1).max(200).describe("Short description of what you're doing, shown in the viewer"),
+        refs: z.array(z.string()).max(50).optional().describe("Layers you'll change; the viewer highlights them. Defaults to the link's #refs"),
+        lock: z.string().optional().describe("Your lock, to renew a claim you already hold"),
+      },
+    },
+    wrap("start_edit", async (a: { link: string; task: string; refs?: string[]; lock?: string }, ev) => {
+      const p = parse(a.link);
+      ev.detail = a.lock ? "renew" : "claim";
+      const r = await stubFor(p.docId).startEdit({ task: a.task, scope: a.refs ?? p.refs, lock: a.lock });
+      return text({
+        doc_link: L.doc(p.docId),
+        lock: r.lock,
+        base_version: r.baseVersion,
+        expires_at: iso(r.lockExpiresAt),
+        next: "edit_layers or write_doc with this lock and base_version.",
+      });
+    }),
+  );
+
+  server.registerTool(
+    "write_doc",
+    {
+      title: "Write doc",
+      description:
+        "Replace the whole doc; the viewer re-renders live. Use it for a new design or a broad change; for changes to linked layers use edit_layers. Keep every id that's still the same thing; pass renames for ids you renamed. Rejected (nothing saved) if the doc is invalid.",
+      inputSchema: {
+        link: Link,
+        doc: DocIn,
+        lock: Lock,
+        base_version: BaseVersion,
+        summary: Summary,
+        renames: z.record(z.string(), z.string()).optional().describe("old id → new id for layers you renamed in this rewrite, so old links follow them"),
+        keep_claim: KeepClaim,
+      },
+    },
+    wrap("write_doc", async (args: { link: string; doc: unknown; lock?: string; base_version?: number; summary?: string; renames?: Record<string, string>; keep_claim?: boolean }, ev) => {
+      const a = args as Omit<typeof args, "doc"> & { doc: VectorDoc };
+      const p = parse(a.link);
+      ev.size = JSON.stringify(a.doc).length;
+      const r = await stubFor(p.docId).writeDoc({ doc: a.doc, lock: a.lock, baseVersion: a.base_version, summary: a.summary, renames: a.renames, keepClaim: a.keep_claim, by });
+      ev.detail = r.unchanged ? "unchanged" : r.version === 1 ? "first" : "rewrite";
+      return saved(p.docId, r, ev);
+    }),
+  );
+
+  const Where = {
+    artboard: z.string().optional().describe("Artboard to put it on. Required when the doc has several and after/before aren't given"),
+    after: z.string().optional().describe("Put it just in front of this layer"),
+    before: z.string().optional().describe("Put it just behind this layer"),
+  };
+  const Op = z.discriminatedUnion("op", [
+    z.object({
+      op: z.literal("update"),
+      id: z.string().describe("Layer or artboard to change"),
+      set: z.record(z.string(), z.unknown()).describe("Fields to change, as a JSON merge patch (null deletes a field). Can't change id or type"),
+    }),
+    z.object({ op: z.literal("replace"), id: z.string(), layer: LayerIn.describe("The whole new layer; its id must equal id (use to change type)") }),
+    z.object({ op: z.literal("add"), layer: LayerIn, ...Where }),
+    z.object({ op: z.literal("move"), id: z.string(), to: z.enum(["front", "back"]).optional().describe("Front or back of its artboard"), ...Where }),
+    z.object({ op: z.literal("add_artboard"), artboard: ArtboardIn }),
+    z.object({ op: z.literal("remove"), id: z.string() }),
+    z.object({ op: z.literal("rename"), id: z.string(), to: z.string().describe("New id. Groups and repeats that draw it are rewritten, and old links follow it") }),
+  ]);
+
+  server.registerTool(
+    "edit_layers",
+    {
+      title: "Edit layers",
+      description:
+        "The scoped edit: change, add, move (restack), remove or rename specific layers or artboards by id and leave the rest of the doc untouched. Ops apply in order and the result is validated once. All or nothing: any problem rejects the whole call. Returns what changed, render warnings and the touched layers' new bounds.",
+      inputSchema: { link: Link, ops: z.array(Op).min(1).max(100), lock: Lock, base_version: BaseVersion, summary: Summary, keep_claim: KeepClaim },
+    },
+    wrap("edit_layers", async (args: { link: string; ops: unknown[]; lock?: string; base_version?: number; summary?: string; keep_claim?: boolean }, ev) => {
+      const a = args as Omit<typeof args, "ops"> & { ops: EditOp[] };
+      const p = parse(a.link);
+      ev.size = a.ops.length;
+      ev.detail = [...new Set(a.ops.map((o) => o.op))].sort().join("+");
+      const r = await stubFor(p.docId).applyEdit({ ops: a.ops, lock: a.lock, baseVersion: a.base_version, summary: a.summary, keepClaim: a.keep_claim, by });
+      return saved(p.docId, r, ev);
+    }),
+  );
+
+  server.registerTool(
+    "release_edit",
+    { title: "Release edit", description: "Give up a claim from start_edit without saving.", inputSchema: { link: Link, lock: z.string() } },
+    wrap("release_edit", async (a: { link: string; lock: string }) => {
+      await stubFor(parse(a.link).docId).releaseEdit(a.lock);
+      return text("Released.");
+    }),
+  );
+
+  server.registerTool(
+    "find_fonts",
+    {
+      title: "Find fonts",
+      description: "Search the Google Fonts families text layers can use: name, category, weights and styles. Pass a name fragment, a category, or both.",
+      inputSchema: {
+        query: z.string().max(64).optional().describe("Part of a family name, e.g. 'grotesk'"),
+        category: z.enum(["serif", "sans-serif", "display", "handwriting", "monospace"]).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    wrap("find_fonts", async (a: { query?: string; category?: string }, ev) => {
+      const found = await searchFamilies(a.query ?? "", a.category);
+      ev.size = found.length;
+      return text({
+        families: found.map((f) => ({ family: f.family, category: f.category, weights: f.weights, italic: f.styles.includes("italic") })),
+        ...(found.length ? {} : { next: "Nothing matched. Try a shorter fragment or a category." }),
+      });
+    }),
+  );
+
+  return server;
+}
+
+/** Stateless Streamable HTTP: a fresh server + transport per request. State lives in the Durable Objects. */
+export async function handleMcp(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  if (request.method === "GET" || request.method === "DELETE") return new Response(null, { status: 405, headers: { Allow: "POST" } });
+  ctx.waitUntil(
+    request
+      .clone()
+      .json()
+      .then((body: any) => {
+        const init = (Array.isArray(body) ? body : [body]).find((m) => m?.method === "initialize");
+        if (!init) return;
+        const info = init.params?.clientInfo ?? {};
+        return track(env, { event: "connect", name: String(info.name ?? "unknown").slice(0, 64), actor: clientFromUserAgent(request.headers.get("User-Agent")), detail: String(info.version ?? "").slice(0, 32), country: countryOf(request) });
+      })
+      .catch(() => {}),
+  );
+  const server = buildServer(env, request, ctx);
+  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  await server.connect(transport);
+  return transport.handleRequest(request);
+}
+
